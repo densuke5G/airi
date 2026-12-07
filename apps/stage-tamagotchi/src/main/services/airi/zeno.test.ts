@@ -45,7 +45,8 @@ vi.mock('./metrodoros/encrypted-record-store', () => ({
 }))
 vi.mock('@zeno/airi-adapter', () => ({
   AiriAdapterClient: class {
-    getSnapshot = async () => ({ revision: 0 })
+    getSnapshot = async () => ({ revision: 0, server_time: '2026-11-06T00:00:00.000Z', data: { settings: { timezone: 'UTC' } } })
+    getSettings = async () => ({ revision: 0, server_time: '2026-11-06T00:00:00.000Z', data: { timezone: 'UTC' } })
     getMeetingMute = async () => ({ data: { ...boundary.mute } })
     getNotifications = async () => ({ data: { items: [] } })
     updateMeetingMute = boundary.updateMute
