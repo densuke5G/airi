@@ -7,11 +7,15 @@ import { useSpeechOutputControlStore } from '@proj-airi/stage-ui/stores/speech-o
 
 import {
   museBridgeCommand,
+  museBridgeGetWindowShare,
+  museBridgeListWindows,
   museBridgeRegisterHost,
+  museBridgeSetWindowShare,
   museBridgeSnapshot,
   museBridgeSpeak,
   museBridgeStop,
   museBridgeSyncTurn,
+  museBridgeWindowShareState,
 } from '../../shared/eventa/muse-bridge'
 
 /** Connects the renderer to the main-process Muse bridge without exposing credentials. */
@@ -64,6 +68,13 @@ export function initializeMuseBridgeConnection(context: ReturnType<typeof create
     },
     syncTurn: defineInvoke(context, museBridgeSyncTurn),
     subscribe: listener => context.on(museBridgeSnapshot, (event) => {
+      if (event.body)
+        listener(event.body)
+    }),
+    listWindows: defineInvoke(context, museBridgeListWindows),
+    getWindowShare: defineInvoke(context, museBridgeGetWindowShare),
+    setWindowShare: defineInvoke(context, museBridgeSetWindowShare),
+    subscribeWindowShare: listener => context.on(museBridgeWindowShareState, (event) => {
       if (event.body)
         listener(event.body)
     }),

@@ -11,7 +11,7 @@ import { defineComponent, h } from 'vue'
 import { createI18n } from 'vue-i18n'
 
 import { installMuseBridgeConnection } from '../services/muse/connection'
-import { emptyMuseBridgeSnapshot } from '../services/muse/contracts'
+import { emptyMuseBridgeSnapshot, emptyMuseWindowShareState } from '../services/muse/contracts'
 import { createMuseDeliveryMessage } from '../services/muse/muse-speech-host'
 import { useLLM } from './ai/chat-llm/llm'
 import { useChatStore } from './chat'
@@ -39,6 +39,10 @@ it('mirrors completed direct LLM turns asynchronously without blocking chat and 
     command: async () => emptyMuseBridgeSnapshot(),
     subscribe: () => () => undefined,
     registerSpeechHost: () => () => undefined,
+    listWindows: async () => [],
+    getWindowShare: async () => emptyMuseWindowShareState(),
+    setWindowShare: async () => emptyMuseWindowShareState(),
+    subscribeWindowShare: () => () => undefined,
     syncTurn: async (input) => {
       if (input.role === 'user' && synced.length === 0)
         await gateFirstUserSync

@@ -2,7 +2,7 @@
 import type { ControlsIslandPlacement } from './use-controls-island-placement'
 
 import { installMuseBridgeConnection } from '@proj-airi/stage-ui/services/muse/connection'
-import { emptyMuseBridgeSnapshot } from '@proj-airi/stage-ui/services/muse/contracts'
+import { emptyMuseBridgeSnapshot, emptyMuseWindowShareState } from '@proj-airi/stage-ui/services/muse/contracts'
 import { useSpeechOutputControlStore } from '@proj-airi/stage-ui/stores/speech-output-control'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -72,6 +72,10 @@ describe('controls-island-meeting-mute', () => {
       subscribe: () => () => undefined,
       syncTurn: async () => undefined,
       registerSpeechHost: () => () => undefined,
+      listWindows: async () => [],
+      getWindowShare: async () => emptyMuseWindowShareState(),
+      setWindowShare: async () => emptyMuseWindowShareState(),
+      subscribeWindowShare: () => () => undefined,
     })
 
     const { host, store } = mountMeetingMute()

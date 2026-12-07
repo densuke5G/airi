@@ -116,6 +116,19 @@ speech-output:
   unmute: Unmute voice
   meeting-mute: Mute during meeting
   meeting-unmute: Unmute meeting mode
+muse-window-share:
+  button: Share screen with Muse
+  title: Share a window with Muse
+  description: Muse can see only the window that you pick. Muse looks at it only when Muse asks. You can stop at any time.
+  refresh: Reload windows
+  loading: Loading windows...
+  empty: No windows found.
+  load-failed: Cannot load the windows.
+  retry: Try again
+  start: Share this window
+  stop: Stop sharing
+  share-failed: Cannot share this window. Reload the windows and pick it again.
+  badge: 'Sharing with Muse: {name}'
 operations:
   load-models: Load Models
   load-models-status:

@@ -38,11 +38,32 @@ export interface MuseBridgeSnapshot {
   lastError: string | null
 }
 
+/** Application window that the user can pick for Muse window sharing. Screens and thumbnails never appear here. */
+export interface MuseWindowSourceSummary {
+  sourceId: string
+  name: string
+}
+
+/**
+ * The window that Muse can capture on request. The main process owns this value.
+ * `windowTitle` is the window name that the main process read from the OS, never a renderer value.
+ */
+export interface MuseWindowShareState {
+  enabled: boolean
+  sourceId: string | null
+  windowTitle: string | null
+}
+
+/** Local user choice for Muse window sharing. Only a `window:` source can turn sharing on. */
+export type MuseWindowShareInput
+  = | { enabled: false }
+    | { enabled: true, sourceId: string }
+
 export type MuseBridgeCommand
   = | { kind: 'snapshot' | 'disconnect' }
     | { kind: 'connect', endpoint: string, token: string }
     | { kind: 'set-meeting-mute', enabled: boolean }
-    | { kind: 'set-speech-state', speechState: MuseSpeechState, activeCharacterId?: string | null, sharedWindowTitle?: string | null }
+    | { kind: 'set-speech-state', speechState: MuseSpeechState, activeCharacterId?: string | null }
 
 /** Transport installed in the renderer so Stage and stores stay Electron-independent. */
 export interface MuseBridgeConnection {
@@ -53,6 +74,11 @@ export interface MuseBridgeConnection {
     speak: (delivery: MuseSpeakDelivery) => Promise<MuseSpeakResult>,
     stop: () => Promise<void>,
   ) => () => void
+  listWindows: () => Promise<MuseWindowSourceSummary[]>
+  getWindowShare: () => Promise<MuseWindowShareState>
+  setWindowShare: (input: MuseWindowShareInput) => Promise<MuseWindowShareState>
+  /** Receives every change of the shared window, including the reset after the window closes. */
+  subscribeWindowShare: (listener: (state: MuseWindowShareState) => void) => () => void
 }
 
 export function emptyMuseBridgeSnapshot(): MuseBridgeSnapshot {
@@ -61,6 +87,14 @@ export function emptyMuseBridgeSnapshot(): MuseBridgeSnapshot {
     endpoint: null,
     meetingMuted: false,
     lastError: null,
+  }
+}
+
+export function emptyMuseWindowShareState(): MuseWindowShareState {
+  return {
+    enabled: false,
+    sourceId: null,
+    windowTitle: null,
   }
 }
 
