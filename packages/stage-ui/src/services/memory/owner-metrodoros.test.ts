@@ -39,16 +39,16 @@ function prepareInput(sessionId: string): MemoryPrepareInput {
 }
 
 describe('memoryOwner acceptance', () => {
-  it('rejects non-loopback saved endpoints and fails closed on invalid persisted settings', async () => {
+  it('rejects non-loopback HTTP saved endpoints and fails closed on invalid persisted settings', async () => {
     const saveProfile = vi.fn(async () => {})
     const owner = new MemoryOwner(options({
-      loadProfile: async () => profile({ endpoint: 'https://memory.example' }),
+      loadProfile: async () => profile({ endpoint: 'http://memory.example' }),
       saveProfile,
     }))
     const snapshot = await owner.command({ kind: 'snapshot' })
     expect(snapshot.state).toBe('blocked')
     expect(snapshot.reason).toBe('saved_settings_invalid')
-    await expect(owner.command({ kind: 'save', profile: profile({ endpoint: 'https://memory.example' }) }))
+    await expect(owner.command({ kind: 'save', profile: profile({ endpoint: 'http://memory.example' }) }))
       .rejects
       .toThrow('memory.saved_settings_invalid')
     expect(saveProfile).not.toHaveBeenCalled()
@@ -57,13 +57,30 @@ describe('memoryOwner acceptance', () => {
     await owner.dispose()
   })
 
-  it('rejects a non-loopback endpoint before saving it', async () => {
+  it('rejects non-loopback HTTP and loopback HTTPS endpoints before saving them', async () => {
     const saveProfile = vi.fn(async () => {})
     const owner = new MemoryOwner(options({ saveProfile }))
-    await expect(owner.command({ kind: 'save', profile: profile({ endpoint: 'https://memory.example' }) }))
+    await expect(owner.command({ kind: 'save', profile: profile({ endpoint: 'http://memory.example' }) }))
+      .rejects
+      .toThrow('memory.loopback_required')
+    await expect(owner.command({ kind: 'save', profile: profile({ endpoint: 'https://127.0.0.1:47831' }) }))
+      .rejects
+      .toThrow('memory.loopback_required')
+    await expect(owner.command({ kind: 'save', profile: profile({ endpoint: 'https://memory.example/' }) }))
       .rejects
       .toThrow('memory.loopback_required')
     expect(saveProfile).not.toHaveBeenCalled()
+    await owner.dispose()
+  })
+
+  it('accepts and saves canonical remote HTTPS endpoints', async () => {
+    let persisted: MemoryProfile | undefined
+    const owner = new MemoryOwner(options({
+      saveProfile: vi.fn(async (value) => { persisted = structuredClone(value) }),
+    }))
+    const snapshot = await owner.command({ kind: 'save', profile: profile({ endpoint: 'https://memory.example' }) })
+    expect(snapshot.profile.endpoint).toBe('https://memory.example')
+    expect(persisted?.endpoint).toBe('https://memory.example')
     await owner.dispose()
   })
 

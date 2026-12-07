@@ -25,7 +25,7 @@ import { CONSOLIDATION_KEY_ENV, consolidationKeySchema, ConsolidationKeyStore } 
 import { CredentialStore } from './credential-store'
 import { DesktopLauncher } from './desktop-launcher'
 import { forgetWhenRememberingDisabled, hasRequiredMemoryHosts, requiresLaunchRegistration, requiresRegistrationAfterAutomaticFailure } from './desktop-policy'
-import { createDefaultDesktopSettings, runDesktopStartup } from './desktop-startup'
+import { createDefaultDesktopSettings, isRemoteHttpsEndpoint, runDesktopStartup } from './desktop-startup'
 
 type DesktopSettings = ReturnType<typeof createDefaultDesktopSettings>
 
@@ -105,6 +105,13 @@ async function saveDesktopSettings(path: string, settings: DesktopSettings): Pro
 }
 
 /**
+ * Main-process-only Metrodoros authentication state shared with the Muse bridge.
+ */
+export type MetrodorosBridgeAuthState
+  = | { connected: true, endpoint: string, token: string, cardBindings: { cardId: string, characterId: string }[] }
+    | { connected: false, cardBindings: { cardId: string, characterId: string }[] }
+
+/**
  * Own the connection in main and bind each RPC to its actual sender window.
  * setupMetrodorosService -> MemoryOwner -> FileStorage / authenticated HTTP.
  * Per-window Eventa contexts reject cross-window spoofing and close with their window.
@@ -140,6 +147,34 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
   const privateSessions = new Set<string>()
   let markerWrites = Promise.resolve()
   let desktopCommandTail: Promise<unknown> = Promise.resolve()
+  const bridgeAuthListeners = new Set<(state: MetrodorosBridgeAuthState) => void>()
+  let bridgeAuthToken: string | undefined
+  let bridgeAuthState: MetrodorosBridgeAuthState = { connected: false, cardBindings: [] }
+
+  function emitBridgeAuthState(next: MetrodorosBridgeAuthState): void {
+    bridgeAuthState = next
+    for (const listener of bridgeAuthListeners) {
+      try {
+        listener(next)
+      }
+      catch {
+        // Keep internal bridge listeners isolated from MemoryOwner control flow.
+      }
+    }
+  }
+
+  function subscribeBridgeAuth(listener: (state: MetrodorosBridgeAuthState) => void): () => void {
+    bridgeAuthListeners.add(listener)
+    try {
+      listener(bridgeAuthState)
+    }
+    catch {
+      // Listener errors during initial sync do not break registration.
+    }
+    return () => {
+      bridgeAuthListeners.delete(listener)
+    }
+  }
 
   function getOwner(): MemoryOwner {
     return owner
@@ -256,6 +291,7 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
         autoConnect: desktopSettings.autoConnect,
         rememberToken: desktopSettings.rememberToken,
         needsRegistration: desktopSettings.needsRegistration,
+        endpoint: memorySnapshot.profile.endpoint,
       }, {
         startServer: async () => {
           try {
@@ -279,6 +315,13 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
             return
           if (!connected.connected)
             throw new Error(connected.reason ? `memory.${connected.reason}` : 'memory.connection_failed')
+          bridgeAuthToken = stored.token
+          emitBridgeAuthState({
+            connected: true,
+            endpoint: stored.endpoint,
+            token: stored.token,
+            cardBindings: connected.profile.cardBindings,
+          })
           desktopSettings = { ...desktopSettings, needsRegistration: false }
           desktopError = null
           publishDesktopSettings()
@@ -311,7 +354,11 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
   }
 
   function canRecoverAfterSleep(): boolean {
-    return desktopSettings.autoStart && memoryEnabled && !automaticConnectionSuppressed && hasRegisteredHosts()
+    return desktopSettings.autoStart
+      && !isRemoteHttpsEndpoint(memoryEndpoint)
+      && memoryEnabled
+      && !automaticConnectionSuppressed
+      && hasRegisteredHosts()
   }
 
   function onSuspend(): void {
@@ -323,7 +370,7 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
   }
 
   async function onResume(): Promise<void> {
-    if (resumeHandled || !canRecoverAfterSleep())
+    if (resumeHandled || isRemoteHttpsEndpoint(memoryEndpoint) || !canRecoverAfterSleep())
       return
     resumeHandled = true
     const controller = new AbortController()
@@ -509,11 +556,14 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
     }
     else if (command.kind === 'disconnect') {
       invalidateAutomaticWork(true)
+      bridgeAuthToken = undefined
     }
     else if (command.kind === 'save') {
       const endpointChanged = command.profile.endpoint !== memoryEndpoint
-      if (endpointChanged || !command.profile.enabled)
+      if (endpointChanged || !command.profile.enabled) {
         invalidateAutomaticWork(true)
+        bridgeAuthToken = undefined
+      }
       if (endpointChanged) {
         desktopSettings = { ...desktopSettings, autoConnect: false, needsRegistration: credentialSaved }
         await persistDesktopSettings()
@@ -524,6 +574,27 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
     memoryEndpoint = snapshot.profile.endpoint
     if (command.kind === 'save' && snapshot.profile.enabled)
       automaticConnectionSuppressed = false
+    if (command.kind === 'connect' && snapshot.connected) {
+      bridgeAuthToken = command.token
+      emitBridgeAuthState({
+        connected: true,
+        endpoint: snapshot.profile.endpoint,
+        token: command.token,
+        cardBindings: snapshot.profile.cardBindings,
+      })
+    }
+    else if (command.kind === 'disconnect' || (command.kind === 'save' && !snapshot.connected)) {
+      bridgeAuthToken = undefined
+      emitBridgeAuthState({ connected: false, cardBindings: snapshot.profile.cardBindings })
+    }
+    else if (snapshot.connected && bridgeAuthToken) {
+      emitBridgeAuthState({
+        connected: true,
+        endpoint: snapshot.profile.endpoint,
+        token: bridgeAuthToken,
+        cardBindings: snapshot.profile.cardBindings,
+      })
+    }
     publishDesktopSettings()
     return snapshot
   }
@@ -598,6 +669,10 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
     memoryEnabled = snapshot.profile.enabled
     if (snapshot.profile.enabled)
       protectMemoryTraces()
+    if (snapshot.tokenRequired && bridgeAuthToken) {
+      bridgeAuthToken = undefined
+      emitBridgeAuthState({ connected: false, cardBindings: snapshot.profile.cardBindings })
+    }
     if (snapshot.profile.endpoint !== memoryEndpoint) {
       memoryEndpoint = snapshot.profile.endpoint
       publishDesktopSettings()
@@ -668,6 +743,9 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
     app.removeListener('browser-window-created', onWindow)
     powerMonitor.off('suspend', onSuspend)
     powerMonitor.off('resume', onResume)
+    bridgeAuthToken = undefined
+    emitBridgeAuthState({ connected: false, cardBindings: [] })
+    bridgeAuthListeners.clear()
     invalidateAutomaticWork(true)
     launcher.dispose()
     // Ask live hosts to stop before disposing their transports.
@@ -675,5 +753,5 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
     for (const cleanup of cleanups.values())
       cleanup()
   })
-  return { owner }
+  return { owner, subscribeBridgeAuth }
 }

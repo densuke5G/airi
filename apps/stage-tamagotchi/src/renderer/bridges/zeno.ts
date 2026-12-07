@@ -1,5 +1,5 @@
 import type { createContext } from '@moeru/eventa/adapters/electron/renderer'
-import type { ZenoSpeechRequest, ZenoSpeechResult } from '@proj-airi/stage-ui/services/zeno/contracts'
+import type { ZenoSnapshot, ZenoSpeechRequest, ZenoSpeechResult } from '@proj-airi/stage-ui/services/zeno/contracts'
 
 import { defineInvoke, defineInvokeHandler } from '@moeru/eventa'
 import { installZenoConnection } from '@proj-airi/stage-ui/services/zeno/connection'
@@ -12,8 +12,12 @@ export function initializeZenoConnection(context: ReturnType<typeof createContex
   let speak: ((request: ZenoSpeechRequest) => Promise<ZenoSpeechResult>) | undefined
   let stop: (() => Promise<void>) | undefined
   const control = useSpeechOutputControlStore()
+  const applyZenoMute = (snapshot: ZenoSnapshot) => {
+    if (snapshot.connected && snapshot.mute !== null)
+      control.setMeetingMuted(!!snapshot.mute.enabled || !!snapshot.mute.local_inhibited)
+  }
   void defineInvoke(context, zenoCommand)({ kind: 'snapshot' }).then((snapshot) => {
-    control.setMeetingMuted(!!snapshot.mute?.enabled || !!snapshot.mute?.local_inhibited)
+    applyZenoMute(snapshot)
   }).catch(() => undefined)
   const cleanups = [
     defineInvokeHandler(context, zenoSpeak, request => speak ? speak(request) : 'suppressed'),
@@ -30,7 +34,7 @@ export function initializeZenoConnection(context: ReturnType<typeof createContex
     authorize: (attemptId, generation) => defineInvoke(context, zenoAuthorize)({ attemptId, generation }),
     subscribe: listener => context.on(zenoSnapshot, (event) => {
       if (event.body) {
-        control.setMeetingMuted(!!event.body.mute?.enabled || !!event.body.mute?.local_inhibited)
+        applyZenoMute(event.body)
         listener(event.body)
       }
     }),
@@ -45,7 +49,7 @@ export function initializeZenoConnection(context: ReturnType<typeof createContex
   })
   const update = context.on(zenoSnapshot, (event) => {
     if (event.body)
-      control.setMeetingMuted(!!event.body.mute?.enabled || !!event.body.mute?.local_inhibited)
+      applyZenoMute(event.body)
   })
   return () => {
     uninstall()

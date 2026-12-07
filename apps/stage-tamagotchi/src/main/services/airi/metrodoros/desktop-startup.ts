@@ -24,12 +24,49 @@ export function createDefaultDesktopSettings(): DesktopSettings {
   }
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase()
+  return lower === '127.0.0.1'
+    || lower === 'localhost'
+    || lower === '[::1]'
+    || lower === '::1'
+    || /^127(?:\.\d{1,3}){3}$/.test(lower)
+}
+
+/**
+ * Checks whether an endpoint is a canonical non-loopback HTTPS origin without credentials, query, hash, or path.
+ */
+export function isRemoteHttpsEndpoint(endpoint?: string): boolean {
+  if (typeof endpoint !== 'string' || !endpoint.trim())
+    return false
+
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  }
+  catch {
+    return false
+  }
+
+  if (url.protocol !== 'https:' || isLoopbackHost(url.hostname))
+    return false
+
+  if (url.username || url.password || url.search || url.hash)
+    return false
+
+  if (url.pathname !== '/' && url.pathname !== '')
+    return false
+
+  return endpoint === url.origin
+}
+
 export interface DesktopStartupOptions {
   profileEnabled: boolean
   autoStart: boolean
   autoConnect: boolean
   rememberToken: boolean
   needsRegistration: boolean
+  endpoint?: string
 }
 
 export interface DesktopStartupPorts {
@@ -44,7 +81,7 @@ export async function runDesktopStartup(options: DesktopStartupOptions, ports: D
   if (!options.profileEnabled || !current())
     return
 
-  if (options.autoStart)
+  if (options.autoStart && !isRemoteHttpsEndpoint(options.endpoint))
     await ports.startServer()
   if (!current() || !options.autoConnect || !options.rememberToken || options.needsRegistration)
     return

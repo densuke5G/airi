@@ -67,6 +67,7 @@ import { electronPluginToolsChanged } from '../shared/eventa/plugin/tools'
 import { initializeElectronAuthCallbackBridge } from './bridges/electron-auth-callback'
 import { initializeIOTraceRecordingBridge } from './bridges/io-trace-recording'
 import { initializeMemoryConnection } from './bridges/metrodoros'
+import { initializeMuseBridgeConnection } from './bridges/muse-bridge'
 import { initializeStageThreeRuntimeTraceBridge } from './bridges/stage-three-runtime-trace'
 import { initializeZenoConnection } from './bridges/zeno'
 import { useLanguage } from './composables/use-language'
@@ -86,6 +87,7 @@ const router = useRouter()
 const route = useRoute()
 const context = useElectronEventaContext()
 const stopMemoryConnection = initializeMemoryConnection(context.value)
+const stopMuseBridgeConnection = initializeMuseBridgeConnection(context.value)
 const stopZenoConnection = initializeZenoConnection(context.value)
 const getMainLocale = useElectronEventaInvoke(i18nGetLocale)
 const setLocale = useElectronEventaInvoke(i18nSetLocale)
@@ -400,6 +402,7 @@ onUnmounted(() => {
   chatStore.dispose()
   fullStageRuntime?.dispose()
   stopMemoryConnection()
+  stopMuseBridgeConnection()
   stopZenoTools?.()
   stopZenoConnection()
 })

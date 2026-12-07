@@ -31,6 +31,8 @@ import {
 import { getMemoryConnection, getOptionalMemoryConnection, waitForMemoryReady } from '../services/memory/connection'
 import { MEMORY_PREPARATION_TIMEOUT_MS } from '../services/memory/contracts'
 import { restoreMemorySourceText } from '../services/memory/source-text'
+import { getOptionalMuseBridgeConnection } from '../services/muse/connection'
+import { resolveMuseCharacterId } from '../services/muse/contracts'
 import { createZenoPlanningContext } from '../services/zeno/planning-context'
 import { createPresentedZenoContext } from '../services/zeno/presented-notice'
 import { useLLM } from './ai/chat-llm/llm'
@@ -110,6 +112,13 @@ function toProviderHistory(messages: ChatHistoryItem[]): Message[] {
 
 function isTextDelta(event: StreamEvent): event is Extract<StreamEvent, { type: 'text-delta' }> {
   return event.type === 'text-delta'
+}
+
+function isDirectMuseTurnEligible(message: ChatHistoryItem): boolean {
+  const origin = message.context?.metadata?.source?.id
+  if (origin === 'zeno_notification' || origin === 'muse_delivery')
+    return false
+  return isCloudSyncableMessage(message)
 }
 
 function ownsProjectedTurn(message: ChatHistoryItem, turnId: string) {
@@ -632,13 +641,28 @@ export const useChatStore = defineStore('chat', () => {
       }
     },
     onAssistantMessageAppended: ({ sessionId, message, roundId }) => {
-      const source = chatSession.getSessionMessages(sessionId).find(message => message.role === 'user' && message.id === roundId)
+      const source = chatSession.getSessionMessages(sessionId).find(item => item.role === 'user' && item.id === roundId)
       if (source && isCloudSyncableMessage(source) && isCloudSyncableMessage(message) && message.id) {
+        const assistantText = extractMessageText(message)
         void chatSession.pushMessageToCloud(sessionId, {
           id: message.id,
           role: 'assistant',
-          content: extractMessageText(message),
+          content: assistantText,
         })
+
+        const museBridge = getOptionalMuseBridgeConnection()
+        const characterId = resolveMuseCharacterId(cardStore.activeCardId, memoryStore.snapshot.profile.cardBindings)
+        if (museBridge && characterId && isDirectMuseTurnEligible(source) && isDirectMuseTurnEligible(message)) {
+          const userText = extractMessageText(source)
+          const userTurnId = source.id ?? roundId
+          const assistantTurnId = message.id
+          void (async () => {
+            if (userText.trim())
+              await museBridge.syncTurn({ characterId, role: 'user', content: userText, turnId: userTurnId })
+            if (assistantText.trim())
+              await museBridge.syncTurn({ characterId, role: 'assistant', content: assistantText, turnId: assistantTurnId })
+          })().catch(() => undefined)
+        }
       }
     },
     onUserTurnReady: ({ messageText, sessionMessages }) => {

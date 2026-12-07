@@ -98,8 +98,27 @@ export class MemoryOwner {
 
   private checkedProfile(profile: MemoryProfile): MemoryProfile {
     const parsed = parseSettings({ ...profile, serverCapabilities: { conversationProfile: false } })
-    const url = new URL(parsed.endpoint)
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
+    let url: URL
+    try {
+      url = new URL(parsed.endpoint)
+    }
+    catch {
+      throw new Error('memory.loopback_required')
+    }
+    const hostname = url.hostname.toLowerCase()
+    const isLoopback = hostname === '127.0.0.1'
+      || hostname === 'localhost'
+      || hostname === '[::1]'
+      || hostname === '::1'
+      || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+    const canonical = !url.username
+      && !url.password
+      && !url.search
+      && !url.hash
+      && (url.pathname === '/' || url.pathname === '')
+      && parsed.endpoint === url.origin
+    const allowedProtocol = (url.protocol === 'http:' && isLoopback) || (url.protocol === 'https:' && !isLoopback)
+    if (!canonical || !allowedProtocol)
       throw new Error('memory.loopback_required')
     const { serverCapabilities: _capabilities, ...nonSecret } = parsed
     return nonSecret

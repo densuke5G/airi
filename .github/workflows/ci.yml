@@ -11,6 +11,14 @@ on:
 
   workflow_dispatch:
 
+# NOTICE:
+# Skip CUDA binary download on GPU-less Linux runners during pnpm install.
+# onnxruntime-node 1.21.0 postinstall requests a Linux x64 GPU release tarball that returns 404.
+# Source: node_modules/.pnpm/onnxruntime-node@1.21.0/node_modules/onnxruntime-node/script/install.js
+# Remove when onnxruntime-node updates past 1.21.0 or stops downloading missing Linux GPU binaries.
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 jobs:
   lint:
     name: Lint

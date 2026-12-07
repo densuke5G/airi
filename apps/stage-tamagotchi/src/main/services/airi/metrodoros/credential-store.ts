@@ -31,9 +31,9 @@ export interface CredentialStatus {
 }
 
 /**
- * Validates a canonical loopback HTTP origin without userinfo, query, fragment, or path.
+ * Validates a canonical loopback HTTP or remote HTTPS origin without userinfo, query, fragment, or path.
  */
-function validateLoopbackEndpoint(endpoint: string): void {
+function validateEndpoint(endpoint: string): void {
   if (typeof endpoint !== 'string' || !endpoint.trim())
     throw new Error('credential_store.endpoint_invalid')
 
@@ -45,12 +45,14 @@ function validateLoopbackEndpoint(endpoint: string): void {
     throw new Error('credential_store.endpoint_invalid')
   }
 
-  if (url.protocol !== 'http:')
-    throw new Error('credential_store.endpoint_invalid')
-
   const hostname = url.hostname.toLowerCase()
-  const isLoopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]' || hostname === '::1'
-  if (!isLoopback)
+  const isLoopback = hostname === '127.0.0.1'
+    || hostname === 'localhost'
+    || hostname === '[::1]'
+    || hostname === '::1'
+    || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+  const allowedProtocol = (url.protocol === 'http:' && isLoopback) || (url.protocol === 'https:' && !isLoopback)
+  if (!allowedProtocol)
     throw new Error('credential_store.endpoint_invalid')
 
   if (url.username || url.password)
@@ -93,12 +95,12 @@ export class CredentialStore {
       throw new Error('credential_store.id_invalid')
     if (parsed.output.installationId !== this.installationId)
       throw new Error('credential_store.installation_mismatch')
-    validateLoopbackEndpoint(parsed.output.endpoint)
+    validateEndpoint(parsed.output.endpoint)
     await this.records.write(parsed.output)
   }
 
   async load(endpoint: string): Promise<StoredCredential | null> {
-    validateLoopbackEndpoint(endpoint)
+    validateEndpoint(endpoint)
     const value = await this.records.read()
     if (value === null)
       return null

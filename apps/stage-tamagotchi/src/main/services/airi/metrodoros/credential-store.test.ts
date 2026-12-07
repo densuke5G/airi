@@ -152,6 +152,35 @@ describe('credentialStore', () => {
       .toThrow('credential_store.endpoint_invalid')
   })
 
+  it('saves and loads credentials for canonical remote HTTPS endpoints while rejecting loopback HTTPS', async () => {
+    const store = new CredentialStore(tempDir, validInstallationId)
+    const remoteEndpoint = 'https://bridge.example.com'
+    const remoteCredential: StoredCredential = {
+      ...sampleCredential,
+      endpoint: remoteEndpoint,
+    }
+
+    await expect(store.save({ ...sampleCredential, endpoint: 'https://localhost:47831' }))
+      .rejects
+      .toThrow('credential_store.endpoint_invalid')
+
+    await expect(store.save({ ...sampleCredential, endpoint: 'https://[::1]:47831' }))
+      .rejects
+      .toThrow('credential_store.endpoint_invalid')
+
+    await expect(store.save({ ...sampleCredential, endpoint: 'https://bridge.example.com/' }))
+      .rejects
+      .toThrow('credential_store.endpoint_invalid')
+
+    await expect(store.save({ ...sampleCredential, endpoint: 'https://bridge.example.com/path' }))
+      .rejects
+      .toThrow('credential_store.endpoint_invalid')
+
+    await store.save(remoteCredential)
+    expect(await store.load(remoteEndpoint)).toEqual(remoteCredential)
+    expect(await store.load(validEndpoint)).toBeNull()
+  })
+
   it('does not reuse token across aliases or ports', async () => {
     const store = new CredentialStore(tempDir, validInstallationId)
     await store.save(sampleCredential)
