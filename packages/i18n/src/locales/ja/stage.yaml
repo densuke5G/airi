@@ -29,6 +29,8 @@ send-mode:
 speech-output:
   mute: 音声をミュート
   unmute: ミュートを解除
+  meeting-mute: 会議中ミュートを有効化
+  meeting-unmute: 会議中ミュートを解除
 operations:
   load-models: モデルの読み込み
   load-models-status:

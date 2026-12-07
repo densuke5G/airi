@@ -18,6 +18,7 @@ import ControlsIslandAuthButton from './controls-island-auth-button.vue'
 import ControlsIslandChatButton from './controls-island-chat-button.vue'
 import ControlsIslandFadeOnHover from './controls-island-fade-on-hover.vue'
 import ControlsIslandHearingConfig from './controls-island-hearing-config.vue'
+import ControlsIslandMeetingMute from './controls-island-meeting-mute.vue'
 import ControlsIslandProfilePicker from './controls-island-profile-picker.vue'
 import ControlsIslandPushToTalk from './controls-island-push-to-talk.vue'
 import ControlsIslandSpeechMute from './controls-island-speech-mute.vue'
@@ -513,6 +514,11 @@ function resetMainWindowPosition() {
           />
 
           <ControlsIslandSpeechMute
+            :button-style="adjustStyleClasses.button"
+            :icon-class="adjustStyleClasses.icon"
+          />
+
+          <ControlsIslandMeetingMute
             :button-style="adjustStyleClasses.button"
             :icon-class="adjustStyleClasses.icon"
           />

@@ -63,13 +63,13 @@ afterEach(async () => {
     await rm(directory, { recursive: true, force: true })
 })
 
-async function setup(autoStart = true) {
+async function setup(autoStart = true, endpoint = 'http://127.0.0.1:47831') {
   directory = await mkdtemp(join(tmpdir(), 'airi-startup-handover-'))
   boundary.directory = directory
   const memory = join(directory, 'metrodoros')
   await mkdir(memory)
   await writeFile(join(memory, 'desktop-settings.json'), JSON.stringify({ ...createDefaultDesktopSettings(), autoStart }))
-  await writeFile(join(memory, 'settings.json'), JSON.stringify({ endpoint: 'http://127.0.0.1:47831', enabled: true, worldId: null, cardBindings: [], modelBindings: {} }))
+  await writeFile(join(memory, 'settings.json'), JSON.stringify({ endpoint, enabled: true, worldId: null, cardBindings: [], modelBindings: {} }))
   boundary.windows = [1, 2].map(id => Object.assign(new EventEmitter(), { id, webContents: new EventEmitter() }))
   const lifecycle: Lifecycle = { appHooks: {
     onStart: vi.fn(),
@@ -140,6 +140,16 @@ describe('desktop recovery after sleep', () => {
 
   it('leaves the local server alone after wake when automatic startup is disabled', async () => {
     await setup(false)
+    await host(1, 'conversation')
+    await host(1, 'speech')
+    const { powerMonitor } = await import('electron')
+    powerMonitor.emit('suspend')
+    powerMonitor.emit('resume')
+    expect(boundary.start).not.toHaveBeenCalled()
+  })
+
+  it('skips launcher startup and wake checks when endpoint is remote HTTPS', async () => {
+    await setup(true, 'https://bridge.example.com')
     await host(1, 'conversation')
     await host(1, 'speech')
     const { powerMonitor } = await import('electron')

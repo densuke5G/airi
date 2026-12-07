@@ -40,6 +40,7 @@ import { setupBuiltInServer } from './services/airi/http-server'
 import { IOTraceRecordingService } from './services/airi/io-trace-recording'
 import { setupMcpStdioManager } from './services/airi/mcp-servers'
 import { setupMetrodorosService } from './services/airi/metrodoros'
+import { setupMuseBridgeService } from './services/airi/muse-bridge'
 import { setupExtensionHost } from './services/airi/plugins'
 import { setupArtistryBridge } from './services/airi/widgets/artistry-bridge'
 import { setupZenoService } from './services/airi/zeno'
@@ -313,6 +314,10 @@ app.whenReady().then(async () => {
     dependsOn: { lifecycle, i18n, chatWindow },
     build: ({ dependsOn }) => setupMetrodorosService({ ...dependsOn, ipcMain, startConversation: dependsOn.chatWindow.startMemoryConversation }),
   })
+  const museBridge = injeca.provide('modules:muse-bridge', {
+    dependsOn: { lifecycle, metrodoros },
+    build: ({ dependsOn }) => setupMuseBridgeService({ ...dependsOn, ipcMain }),
+  })
   const zeno = injeca.provide('modules:zeno', {
     dependsOn: { lifecycle, i18n },
     build: ({ dependsOn }) => setupZenoService({ ...dependsOn, ipcMain }),
@@ -349,7 +354,7 @@ app.whenReady().then(async () => {
   })
 
   const mainWindow = injeca.provide('windows:main', {
-    dependsOn: { editorWindow, settingsWindow, chatWindow, widgetsManager, noticeWindow, beatSync, autoUpdater, serverChannel, godotStageManager, mcpStdioManager, i18n, onboardingWindowManager, appleSpeechTranscription, appleVision, ioTraceRecording, metrodoros, zeno, globalShortcut },
+    dependsOn: { editorWindow, settingsWindow, chatWindow, widgetsManager, noticeWindow, beatSync, autoUpdater, serverChannel, godotStageManager, mcpStdioManager, i18n, onboardingWindowManager, appleSpeechTranscription, appleVision, ioTraceRecording, metrodoros, museBridge, zeno, globalShortcut },
     build: async ({ dependsOn }) => setupMainWindow({
       ...dependsOn,
       onWindowCreated: (window) => {

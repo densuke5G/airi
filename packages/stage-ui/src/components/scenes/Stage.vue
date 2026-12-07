@@ -8,6 +8,7 @@ import type { UnElevenLabsOptions } from 'unspeech'
 
 import type { EmotionPayload } from '../../constants/emotions'
 import type { SpeechTransport, StageTtsSession, StreamingSessionSnapshot } from '../../libs/speech/tts-session'
+import type { MuseBridgeConnection, MuseSpeakDelivery, MuseSpeakOutcome, MuseSpeechState } from '../../services/muse/contracts'
 import type { ZenoConnection, ZenoSpeechRequest, ZenoSpeechResult } from '../../services/zeno/contracts'
 
 import { defineInvokeHandler } from '@moeru/eventa'
@@ -46,6 +47,9 @@ import { createStageTtsSession } from '../../libs/speech/tts-session'
 import { registerLive2DExpressionHost } from '../../services/live2d-expression'
 import { getMemoryConnection, getOptionalMemoryConnection, waitForMemoryReady } from '../../services/memory/connection'
 import { markPrivateSpeechTurn, memoryTracesProtected } from '../../services/memory/privacy'
+import { observeMuseBridgeConnection } from '../../services/muse/connection'
+import { resolveMuseCharacterId } from '../../services/muse/contracts'
+import { speakMuseDelivery } from '../../services/muse/muse-speech-host'
 import { getSpeechBusContext, speechOutputGetPlaybackState } from '../../services/speech/bus'
 import { observeZenoConnection } from '../../services/zeno/connection'
 import { notificationMessage, notificationSpeech } from '../../services/zeno/notification-speech'
@@ -179,6 +183,19 @@ let zenoCharacterVersion = 0
 let zenoSynthesis: AbortController | undefined
 const zenoAttempts = new Map<string, { request: ZenoSpeechRequest, started: boolean, done: boolean, failed: boolean, finish: (result: ZenoSpeechResult) => void }>()
 const zenoKnownIntents = new Set<string>()
+interface MuseAttempt {
+  deliveryId: string
+  started: boolean
+  done: boolean
+  failed: boolean
+  unavailable: boolean
+  finish: (outcome: MuseSpeakOutcome) => void
+}
+let museConnection: MuseBridgeConnection | undefined
+let museSession: StageTtsSession | undefined
+const museWaitControllers = new Set<AbortController>()
+const museAttempts = new Map<string, MuseAttempt>()
+const museActiveCount = ref(0)
 const { sending: chatSending } = storeToRefs(useChatStore())
 const chatSessions = useChatSessionStore()
 let zenoChatSessionId: string | undefined
@@ -308,7 +325,7 @@ const { presenceOverride } = storeToRefs(useSettingsPresenceBubble())
 // there is no read cursor to count against.
 const chatPresence = computed<PresenceBubbleState>(() => chatSending.value ? presenceBubbleThinking : presenceBubbleIdle)
 const presenceBubble = computed<PresenceBubbleState>(() => presenceOverride.value ?? chatPresence.value)
-const { activeCard } = storeToRefs(useAiriCardStore())
+const { activeCard, activeCardId: selectedCardId } = storeToRefs(useAiriCardStore())
 const speechStore = useSpeechStore()
 const { ssmlEnabled, activeSpeechProvider, activeSpeechModel, activeSpeechVoice, pitch } = storeToRefs(speechStore)
 const activeCardId = computed(() => activeCard.value?.name ?? 'default')
@@ -474,6 +491,9 @@ async function playFunction(item: Parameters<Parameters<typeof createPlaybackMan
   const zenoAttempt = zenoAttempts.get(item.intentId)
   if (zenoAttempt)
     zenoAttempt.started = true
+  const museAttempt = museAttempts.get(item.intentId)
+  if (museAttempt)
+    museAttempt.started = true
   currentAudioSource.value = source
   source.buffer = item.audio
 
@@ -952,6 +972,7 @@ async function stopZeno() {
 
 function stopSpeechOutput(reason: string) {
   void stopZeno()
+  void stopMuse(reason)
   currentSession?.cancel(reason)
   currentSession = null
   speechPipeline.stopAll(reason)
@@ -1053,7 +1074,7 @@ function openTtsSession(turnId: string, ownerId = activeCardId.value): StageTtsS
     intentOptions: () => ({
       turnId,
       ownerId,
-      priority: ownerId.startsWith('zeno:') ? 'low' : 'normal',
+      priority: ownerId.startsWith('zeno:') || ownerId.startsWith('muse:') ? 'low' : 'normal',
       behavior: 'queue',
     }),
     hooks: {
@@ -1063,6 +1084,12 @@ function openTtsSession(turnId: string, ownerId = activeCardId.value): StageTtsS
           attempt.failed = true
           attempt.done = true
           settleZeno(session!.intentId)
+        }
+        const museAttempt = session && museAttempts.get(session.intentId)
+        if (museAttempt) {
+          museAttempt.failed = true
+          museAttempt.done = true
+          settleMuse(session!.intentId)
         }
         console.error('[Speech Pipeline] streaming session error', {
           provider: activeSpeechProvider.value,
@@ -1080,6 +1107,11 @@ function openTtsSession(turnId: string, ownerId = activeCardId.value): StageTtsS
         if (attempt) {
           attempt.done = true
           settleZeno(session!.intentId)
+        }
+        const museAttempt = session && museAttempts.get(session.intentId)
+        if (museAttempt) {
+          museAttempt.done = true
+          settleMuse(session!.intentId)
         }
         clearIfActive()
       },
@@ -1105,6 +1137,7 @@ chatHookCleanups.push(onBeforeMessageComposed(async (_message, context) => {
   zenoChatSessionId = context.sessionId
   zenoConversationBusy.value = true
   await stopZeno()
+  await stopMuse('user-message')
   await publishZenoHost()
   expressionSpeechActivity.clear()
   playbackManager.stopAll('new-message')
@@ -1386,19 +1419,36 @@ speechPipeline.on('onIntentEnd', (intentId) => {
     attempt.done = true
     settleZeno(intentId)
   }
+  const museAttempt = museAttempts.get(intentId)
+  if (museAttempt) {
+    museAttempt.done = true
+    settleMuse(intentId)
+  }
 })
 speechPipeline.on('onTtsUnavailable', ({ request }) => {
   const attempt = zenoAttempts.get(request.intentId)
   if (attempt)
     attempt.failed = true
+  const museAttempt = museAttempts.get(request.intentId)
+  if (museAttempt) {
+    museAttempt.failed = true
+    museAttempt.unavailable = true
+    queueMicrotask(() => settleMuse(request.intentId))
+  }
 })
 playbackManager.onEnd(({ item }) => {
-  queueMicrotask(() => settleZeno(item.intentId))
+  queueMicrotask(() => {
+    settleZeno(item.intentId)
+    settleMuse(item.intentId)
+  })
 })
 playbackManager.onInterrupt(({ item }) => {
   const attempt = zenoAttempts.get(item.intentId)
   if (attempt)
     attempt.finish(attempt.started ? 'unknown' : 'suppressed')
+  const museAttempt = museAttempts.get(item.intentId)
+  if (museAttempt)
+    museAttempt.finish('suppressed')
 })
 playbackManager.onReject(({ item }) => {
   const attempt = zenoAttempts.get(item.intentId)
@@ -1406,7 +1456,170 @@ playbackManager.onReject(({ item }) => {
     attempt.failed = true
     queueMicrotask(() => settleZeno(item.intentId))
   }
+  const museAttempt = museAttempts.get(item.intentId)
+  if (museAttempt) {
+    museAttempt.failed = true
+    queueMicrotask(() => settleMuse(item.intentId))
+  }
 })
+
+function settleMuse(intentId: string) {
+  const attempt = museAttempts.get(intentId)
+  if (!attempt)
+    return
+  if (attempt.done && playbackManager.isIdleForIntent(intentId)) {
+    if (attempt.started && !attempt.failed)
+      attempt.finish('spoken')
+    else if (attempt.started)
+      attempt.finish('suppressed')
+    else
+      attempt.finish('displayed_only')
+  }
+  else if (attempt.unavailable && !attempt.started && playbackManager.isIdleForIntent(intentId)) {
+    attempt.finish('displayed_only')
+  }
+}
+
+async function stopMuse(reason = 'muse-cancelled') {
+  const muteStop = reason === 'muted' || (reason === 'host-stop' && speechMuted.value)
+  for (const controller of museWaitControllers)
+    controller.abort(muteStop ? 'muted' : reason)
+  museWaitControllers.clear()
+  museSession?.cancel(reason)
+  for (const [intentId, attempt] of Array.from(museAttempts.entries())) {
+    await speechPipeline.stopOwner(`muse:${attempt.deliveryId}`)
+    playbackManager.stopByIntent(intentId, reason)
+    attempt.finish('suppressed')
+  }
+  museSession = undefined
+}
+
+async function speakMuse(delivery: MuseSpeakDelivery) {
+  const waitController = new AbortController()
+  museWaitControllers.add(waitController)
+
+  try {
+    return await speakMuseDelivery(delivery, {
+      isMuted: () => speechMuted.value,
+      isBusy: () => chatSending.value || zenoConversationBusy.value || userSpeechState.value === 'busy' || expressionSpeechActivity.size > 0 || museActiveCount.value > 0,
+      subscribeAvailability: (listener) => {
+        return watch(
+          [speechMuted, chatSending, zenoConversationBusy, userSpeechState, () => expressionSpeechActivity.size, museActiveCount],
+          () => listener(),
+          { flush: 'sync' },
+        )
+      },
+      applyEmotion: emotion => emotionsQueue.enqueue(emotion),
+      appendChatMessage: async (message) => {
+        const activeId = chatSessions.activeSessionId
+        const sessionId = activeId && chatSessions.getSessionMessagesIfLoaded(activeId)
+          ? activeId
+          : await chatSessions.ensureCurrentSession()
+        if (!sessionId)
+          return
+        const messages = chatSessions.getSessionMessagesIfLoaded(sessionId)
+        if (!messages)
+          return
+        if (!messages.some(item => item.id === message.id))
+          chatSessions.appendSessionMessage(sessionId, message)
+      },
+      isTtsAvailable: () => Boolean(activeSpeechProvider.value && activeSpeechProvider.value !== 'speech-noop'),
+      speak: async (target, signal) => {
+        if (signal.aborted || speechMuted.value)
+          return 'suppressed'
+        setupAnalyser()
+        await setupLipSync()
+        if (signal.aborted || speechMuted.value)
+          return 'suppressed'
+        const session = openTtsSession(`muse:${target.deliveryId}`, `muse:${target.deliveryId}`)
+        museSession = session
+        markPrivateSpeechTurn(session.intentId)
+        return await new Promise<MuseSpeakOutcome>((resolve) => {
+          const onAbort = () => {
+            void speechPipeline.stopOwner(`muse:${target.deliveryId}`).catch(() => undefined)
+            session.cancel('muse-cancelled')
+            playbackManager.stopByIntent(session.intentId, 'muse-cancelled')
+            museAttempts.get(session.intentId)?.finish('suppressed')
+          }
+          const finish = (outcome: MuseSpeakOutcome) => {
+            if (!museAttempts.delete(session.intentId))
+              return
+            museActiveCount.value = museAttempts.size
+            signal.removeEventListener('abort', onAbort)
+            session.end()
+            if (museSession === session)
+              museSession = undefined
+            resolve(outcome)
+          }
+          museAttempts.set(session.intentId, {
+            deliveryId: target.deliveryId,
+            started: false,
+            done: false,
+            failed: false,
+            unavailable: false,
+            finish,
+          })
+          museActiveCount.value = museAttempts.size
+          signal.addEventListener('abort', onAbort, { once: true })
+          if (signal.aborted) {
+            onAbort()
+            return
+          }
+          session.appendText(target.text)
+          session.finishInput()
+          session.end()
+        })
+      },
+    }, { signal: waitController.signal })
+  }
+  finally {
+    museWaitControllers.delete(waitController)
+  }
+}
+
+function resolveMuseSpeechState(): MuseSpeechState {
+  if (chatSending.value || zenoConversationBusy.value || userSpeechState.value === 'busy' || expressionSpeechActivity.size > 0 || museActiveCount.value > 0)
+    return 'busy'
+  return userSpeechState.value === 'unknown' ? 'unknown' : 'idle'
+}
+
+const activeMuseCharacterId = computed(() =>
+  resolveMuseCharacterId(selectedCardId.value, memoryStore.snapshot.profile.cardBindings),
+)
+
+async function publishMuseHost() {
+  if (!museConnection)
+    return
+  try {
+    await museConnection.command({
+      kind: 'set-speech-state',
+      speechState: resolveMuseSpeechState(),
+      activeCharacterId: activeMuseCharacterId.value,
+    })
+  }
+  catch {
+    // Keep local stage playback independent from bridge connectivity.
+  }
+}
+
+let stopMuseHost: (() => void) | undefined
+const stopMuseConnection = observeMuseBridgeConnection((connection) => {
+  stopMuseHost?.()
+  stopMuseHost = undefined
+  museConnection = connection
+  if (!connection)
+    return
+  void speechHostReady.then(() => {
+    if (museConnection !== connection || !speechRuntimeStore.isHost())
+      return
+    stopMuseHost = connection.registerSpeechHost(speakMuse, () => stopMuse('host-stop'))
+    void publishMuseHost()
+  })
+})
+watch([activeMuseCharacterId, chatSending, zenoConversationBusy, userSpeechState, () => expressionSpeechActivity.size, museActiveCount], () => {
+  void publishMuseHost()
+})
+
 let stopZenoHost: (() => void) | undefined
 const stopZenoConnection = observeZenoConnection((connection) => {
   stopZenoHost?.()
@@ -1435,6 +1648,10 @@ onUnmounted(() => {
   stopZenoConnection()
   stopZenoHost?.()
   void stopZeno()
+  void museConnection?.command({ kind: 'set-speech-state', speechState: 'unknown' }).catch(() => undefined)
+  stopMuseConnection()
+  stopMuseHost?.()
+  void stopMuse('unmount')
 })
 </script>
 

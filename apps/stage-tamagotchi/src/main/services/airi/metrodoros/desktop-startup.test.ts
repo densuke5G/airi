@@ -2,7 +2,7 @@ import type { DesktopStartupPorts } from './desktop-startup'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { createDefaultDesktopSettings, runDesktopStartup } from './desktop-startup'
+import { createDefaultDesktopSettings, isRemoteHttpsEndpoint, runDesktopStartup } from './desktop-startup'
 
 const credential = {
   installationId: '10000000-0000-4000-8000-000000000001',
@@ -112,5 +112,45 @@ describe('desktop startup options', () => {
       connect,
     })).rejects.toThrow('memory.unauthenticated')
     expect(connect).toHaveBeenCalledOnce()
+  })
+
+  it('skips local server launch when endpoint is a canonical remote HTTPS origin', async () => {
+    const remoteCredential = { ...credential, endpoint: 'https://bridge.example.com' }
+    const startServer = vi.fn(async () => {})
+    const loadCredential = vi.fn(async () => remoteCredential)
+    const connect = vi.fn(async () => {})
+
+    await runDesktopStartup({
+      profileEnabled: true,
+      autoStart: true,
+      autoConnect: true,
+      rememberToken: true,
+      needsRegistration: false,
+      endpoint: 'https://bridge.example.com',
+    }, { startServer, loadCredential, connect })
+
+    expect(startServer).not.toHaveBeenCalled()
+    expect(loadCredential).toHaveBeenCalledOnce()
+    expect(connect).toHaveBeenCalledWith(remoteCredential, expect.objectContaining({ endpoint: 'https://bridge.example.com' }), expect.any(Function))
+  })
+})
+
+describe('isRemoteHttpsEndpoint', () => {
+  it('accepts canonical non-loopback HTTPS origins and rejects loopback or malformed URLs', () => {
+    expect(isRemoteHttpsEndpoint('https://bridge.example.com')).toBe(true)
+    expect(isRemoteHttpsEndpoint('https://bridge.example.com:8443')).toBe(true)
+
+    expect(isRemoteHttpsEndpoint('http://127.0.0.1:47831')).toBe(false)
+    expect(isRemoteHttpsEndpoint('http://bridge.example.com')).toBe(false)
+    expect(isRemoteHttpsEndpoint('https://127.0.0.1:47831')).toBe(false)
+    expect(isRemoteHttpsEndpoint('https://localhost:47831')).toBe(false)
+    expect(isRemoteHttpsEndpoint('https://[::1]:47831')).toBe(false)
+    expect(isRemoteHttpsEndpoint('https://user:pass@bridge.example.com')).toBe(false)
+    expect(isRemoteHttpsEndpoint('https://bridge.example.com/')).toBe(false)
+    expect(isRemoteHttpsEndpoint('https://bridge.example.com/path')).toBe(false)
+    expect(isRemoteHttpsEndpoint('https://bridge.example.com?q=1')).toBe(false)
+    expect(isRemoteHttpsEndpoint('https://bridge.example.com#frag')).toBe(false)
+    expect(isRemoteHttpsEndpoint('')).toBe(false)
+    expect(isRemoteHttpsEndpoint(undefined)).toBe(false)
   })
 })

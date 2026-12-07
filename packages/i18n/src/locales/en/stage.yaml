@@ -114,6 +114,8 @@ send-mode:
 speech-output:
   mute: Mute voice
   unmute: Unmute voice
+  meeting-mute: Mute during meeting
+  meeting-unmute: Unmute meeting mode
 operations:
   load-models: Load Models
   load-models-status:

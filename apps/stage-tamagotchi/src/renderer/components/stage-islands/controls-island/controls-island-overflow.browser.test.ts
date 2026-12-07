@@ -11,6 +11,7 @@ import { useSpeechStore } from '@proj-airi/stage-ui/stores/modules/speech'
 import { useVisionStore } from '@proj-airi/stage-ui/stores/modules/vision/store'
 import { useSettings } from '@proj-airi/stage-ui/stores/settings'
 import { useSettingsStageModel } from '@proj-airi/stage-ui/stores/settings/stage-model'
+import { useSpeechOutputControlStore } from '@proj-airi/stage-ui/stores/speech-output-control'
 import { createPinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from 'vitest-browser-vue'
@@ -118,7 +119,7 @@ function mountControlsIsland(dock: ControlsIslandDock, size: typeof sizes[number
   })
   useSettings(pinia).controlsIslandIconSize = size
 
-  return { cards: useAiriCardStore(pinia), auth: authState, dock: dockRef, i18n, screen, settings: useSettings(pinia) }
+  return { cards: useAiriCardStore(pinia), auth: authState, dock: dockRef, i18n, pinia, screen, settings: useSettings(pinia) }
 }
 
 beforeEach(() => {
@@ -384,10 +385,10 @@ describe('controls Island overflow', () => {
 
     island.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
     isOutside.value = true
-    // The real DOM pointer signal (useMouseInElement) must also agree the
-    // cursor left, since #2521's fix ORs it with the Electron-tracked
-    // signal above — a real click leaves the browser's own pointer state
-    // "inside" until something moves it away.
+    // Move the browser pointer outside the island as well as firing mouseleave,
+    // because scroll/resize updates inside useMouseInElement recompute from the
+    // last pointer coordinates.
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 0, clientY: 0 }))
     document.dispatchEvent(new MouseEvent('mouseleave'))
     await new Promise(resolve => setTimeout(resolve, 1700))
     expect(screen.getByTestId('controls-menu').element()).toBeInTheDocument()
@@ -587,7 +588,7 @@ it('assigns sideways overflow to the necessary menu axes without nested scrollin
   await expect.poll(() => scrollOwners(island)).toHaveLength(0)
   // Extra auth-row spacing exercises content growth with native layout intact.
   const login = menu.querySelector<HTMLButtonElement>('button')!
-  login.style.paddingBlock = '3rem'
+  login.style.paddingBlock = '5rem'
   await expect.poll(() => content.offsetHeight).toBeGreaterThan(main.offsetHeight + 20)
   const menuHeight = content.offsetHeight
   const narrowWidth = main.offsetWidth + 12 + content.offsetWidth - 20 + 16
@@ -610,4 +611,21 @@ it('assigns sideways overflow to the necessary menu axes without nested scrollin
     if (vertical)
       expect(viewport.scrollTop).toBeGreaterThan(0)
   }
+})
+
+it('renders meeting mute directly in main controls even while drawer is collapsed', async () => {
+  await page.viewport(450, 600)
+  const { i18n, pinia, screen } = mountControlsIsland('bottom-right')
+  await nextTick()
+
+  const main = screen.getByTestId('main-controls').element() as HTMLElement
+  const meetingMuteLabel = i18n.global.t('stage.speech-output.meeting-mute')
+  const meetingMuteButton = main.querySelector<HTMLButtonElement>(`button[aria-label="${meetingMuteLabel}"]`)
+  expect(meetingMuteButton).not.toBeNull()
+
+  const store = useSpeechOutputControlStore(pinia)
+  meetingMuteButton!.click()
+  await nextTick()
+  expect(store.meetingMuted).toBe(true)
+  expect(meetingMuteButton!.getAttribute('aria-pressed')).toBe('true')
 })
