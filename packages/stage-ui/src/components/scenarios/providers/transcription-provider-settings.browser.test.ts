@@ -99,6 +99,21 @@ describe('openAI transcription settings and hearing selection', () => {
     expect(useProviderConfigStore(pinia).getProviderConfig(providerId)?.model).toBe('gpt-4o-mini-transcribe')
   })
 
+  // ROOT CAUSE:
+  // The playground recreated its threshold at 25% on each mount.
+  // A stored preference restores the user's value when the page opens again.
+  it('keeps the playground sensitivity when transcription settings reopen', async () => {
+    const screen = await renderSettings(newPinia())
+    await expect.element(screen.getByText('25%', { exact: true })).toBeVisible()
+
+    await screen.getByRole('slider', { name: /Sensitivity/ }).fill('500000')
+    await expect.element(screen.getByText('50%', { exact: true })).toBeVisible()
+    await screen.unmount()
+
+    const reopened = await renderSettings(newPinia())
+    await expect.element(reopened.getByText('50%', { exact: true })).toBeVisible()
+  })
+
   it('reflects transcription settings from a follower into the main-window hearing candidates', async () => {
     const namespace = `transcription-settings:${crypto.randomUUID()}`
     const leaderPinia = newPinia()

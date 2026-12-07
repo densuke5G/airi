@@ -1,6 +1,7 @@
 import type { ShortcutBinding } from '@proj-airi/stage-shared/global-shortcut'
 import type { BrowserWindow } from 'electron'
 
+import type { ElectronShortcutTriggerPhase } from '../../../shared/eventa'
 import type { EventaContext } from './global-shortcut'
 
 import { ShortcutFailureReasons } from '@proj-airi/stage-shared/global-shortcut'
@@ -15,58 +16,61 @@ function exampleBinding(id: string, key = 'KeyK'): ShortcutBinding {
 }
 
 interface MockContext {
+  eventaContext: EventaContext
   emit: ReturnType<typeof vi.fn>
   invokeHandlers: Map<string, (payload: unknown) => unknown>
 }
 
 interface MockWindow {
+  browserWindow: BrowserWindow
   on: ReturnType<typeof vi.fn>
   /** Manually trigger the registered `closed` handler. */
   close: () => void
 }
 
+const invokeHandlersByContext = new WeakMap<object, Map<string, (payload: unknown) => unknown>>()
+
 function createMockContext(): MockContext {
+  const emit = vi.fn()
+  const invokeHandlers = new Map<string, (payload: unknown) => unknown>()
+  const partialContext: Pick<EventaContext, 'emit'> = { emit }
+  invokeHandlersByContext.set(partialContext, invokeHandlers)
   return {
-    emit: vi.fn(),
-    invokeHandlers: new Map(),
+    eventaContext: partialContext as EventaContext,
+    emit,
+    invokeHandlers,
   }
 }
 
 // NOTICE:
-// MockWindow only models what the driver touches: subscribing to a
-// `'closed'` event. The mock exposes a manual `close()` so tests can
-// assert the auto-cleanup path.
+// MockWindow only models `on('closed')` and exposes `close()` so tests can
+// verify window auto-cleanup without a live Electron BrowserWindow.
 function createMockWindow(): MockWindow {
   let closedHandler: (() => void) | undefined
+  const on = vi.fn((event: string, handler: () => void) => {
+    if (event === 'closed')
+      closedHandler = handler
+  })
+  const partialWindow: Pick<BrowserWindow, 'on'> = {
+    on: ((event: string, handler: () => void) => {
+      on(event, handler)
+      return partialWindow as BrowserWindow
+    }) as BrowserWindow['on'],
+  }
   return {
-    on: vi.fn((event: string, handler: () => void) => {
-      if (event === 'closed')
-        closedHandler = handler
-    }),
+    browserWindow: partialWindow as BrowserWindow,
+    on,
     close() {
       closedHandler?.()
     },
   }
 }
 
-// NOTICE:
-// MockContext / MockWindow are intentionally minimal — only what the
-// driver touches. Casting through `unknown` lets us pass them to
-// `service.registerWindow` whose typed signature wants the full
-// `EventaContext` and `BrowserWindow` types.
-function asEventaContext(ctx: MockContext): EventaContext {
-  return ctx as unknown as EventaContext
-}
-
-function asBrowserWindow(window: MockWindow): BrowserWindow {
-  return window as unknown as BrowserWindow
-}
-
 function registerMockWindow(service: { registerWindow: (params: { context: EventaContext, window: BrowserWindow }) => void }, ctx: MockContext): MockWindow {
   const window = createMockWindow()
   service.registerWindow({
-    context: asEventaContext(ctx),
-    window: asBrowserWindow(window),
+    context: ctx.eventaContext,
+    window: window.browserWindow,
   })
   return window
 }
@@ -81,6 +85,8 @@ async function setupMocks() {
   const unregisterMock = vi.fn<(accelerator: string) => void>()
   const unregisterAllMock = vi.fn<() => void>()
   const triggerCallbacks = new Map<string, () => void>()
+  const unregisterHeld = vi.fn<(id: string) => void>()
+  let triggerHeld: ((id: string, phase: ElectronShortcutTriggerPhase) => void) | undefined
 
   registerMock.mockImplementation((accelerator, callback) => {
     triggerCallbacks.set(accelerator, callback)
@@ -107,23 +113,26 @@ async function setupMocks() {
   }))
 
   vi.doMock('./global-shortcut-uiohook', () => ({
-    createUiohookDriver: () => ({
-      tryRegister: vi.fn(async (binding: ShortcutBinding) => ({ id: binding.id, ok: true })),
-      unregisterById: vi.fn(),
-      unregisterAll: vi.fn(),
-      dispose: vi.fn(),
-    }),
+    createUiohookDriver: ({ broadcastTriggered }: { broadcastTriggered: typeof triggerHeld }) => {
+      triggerHeld = broadcastTriggered
+      return {
+        tryRegister: vi.fn((binding: ShortcutBinding) => ({ id: binding.id, ok: true })),
+        unregisterById: unregisterHeld,
+        unregisterAll: vi.fn(),
+        dispose: vi.fn(),
+      }
+    },
   }))
 
   vi.doMock('@moeru/eventa', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@moeru/eventa')>()
     return {
       ...actual,
-      defineInvokeHandler: (context: MockContext, eventa: { sendEvent: { id: string } }, handler: (payload: unknown) => unknown) => {
+      defineInvokeHandler: (context: object, eventa: { sendEvent: { id: string } }, handler: (payload: unknown) => unknown) => {
         // `defineInvokeEventa('foo')` returns `{ sendEvent: { id: 'foo-send' }, ... }`;
         // strip the `-send` suffix so test lookups match the contract name.
         const id = eventa.sendEvent.id.replace(/-send$/, '')
-        context.invokeHandlers.set(id, handler)
+        invokeHandlersByContext.get(context)?.set(id, handler)
       },
     }
   })
@@ -149,6 +158,8 @@ async function setupMocks() {
     unregisterMock,
     unregisterAllMock,
     triggerCallbacks,
+    triggerHeld: (id: string, phase: ElectronShortcutTriggerPhase) => triggerHeld?.(id, phase),
+    unregisterHeld,
     onAppBeforeQuitMock,
   }
 }
@@ -184,6 +195,25 @@ describe('setupGlobalShortcutService', () => {
     const result = await handler({ ...exampleBinding('ptt'), receiveKeyUps: true }) as { id: string, ok: boolean }
     expect(result).toEqual({ id: 'ptt', ok: true })
     expect(m.registerMock).not.toHaveBeenCalled()
+  })
+
+  it('delivers both hold phases to the owner and unregisters the key on release of the binding', async () => {
+    const m = await setupMocks()
+    const service = m.setupGlobalShortcutService()
+    const ctx = createMockContext()
+    registerMockWindow(service, ctx)
+    const onTriggered = vi.fn()
+    const result = await service.registerHeldShortcut(exampleBinding('push-to-talk', 'F8'), onTriggered)
+    expect(result.ok).toBe(true)
+    ctx.invokeHandlers.get('eventa:invoke:electron:shortcut:unregister-all')?.(undefined)
+
+    m.triggerHeld('push-to-talk', 'down')
+    m.triggerHeld('push-to-talk', 'up')
+    expect(onTriggered.mock.calls).toEqual([['down'], ['up']])
+    expect(ctx.emit).not.toHaveBeenCalled()
+
+    result.release?.()
+    expect(m.unregisterHeld).toHaveBeenCalledExactlyOnceWith('push-to-talk')
   })
 
   it('reports conflict when globalShortcut.register returns false', async () => {

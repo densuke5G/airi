@@ -66,6 +66,8 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'browser',
+          // Browser assertions use product styles, including virtual UnoCSS.
+          css: true,
           include: ['src/**/*.browser.test.ts'],
           exclude: ['**/node_modules/**'],
           browser: {

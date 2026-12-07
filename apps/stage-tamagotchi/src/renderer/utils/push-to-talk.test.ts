@@ -68,6 +68,28 @@ describe('push-to-talk microphone ownership', () => {
     expect(session.state.value).toBe('idle')
   })
 
+  it.each(['button', 'shortcut'] as const)('only lets the %s that started recording end it', async (source) => {
+    const recorder = {
+      start: vi.fn(async () => true),
+      finish: vi.fn(async () => {}),
+      cancel: vi.fn(async () => {}),
+      restore: vi.fn(async () => {}),
+    }
+    const other = source === 'button' ? 'shortcut' : 'button'
+    const session = new PushToTalk(recorder)
+    await session.start(source)
+    await session.start(other)
+    await session.finish(other)
+    await session.cancel(other)
+    expect(session.state.value).toBe('recording')
+    expect(recorder.finish).not.toHaveBeenCalled()
+    expect(recorder.cancel).not.toHaveBeenCalled()
+
+    await session.finish(source)
+    expect(session.state.value).toBe('idle')
+    expect(recorder.finish).toHaveBeenCalledOnce()
+  })
+
   it('restores microphone ownership after permission is denied', async () => {
     const recorder = {
       start: vi.fn(async () => { throw new Error('Permission denied') }),

@@ -55,6 +55,7 @@ export class MemoryOwner {
   private speechHost: { actor: string, stop: (request: MemoryStopRequest) => Promise<boolean>, feed: (input: MemorySpeechInput) => Promise<boolean> } | undefined
   private initializationFailed = false
   private suspended = false
+  private desktopRecovery: { ready: Promise<boolean>, resolve: (available: boolean) => void, released: boolean, synchronized: boolean } | undefined
   private readonly pendingCancels = new Set<string>()
   private generation = 0
   private selectionGeneration = 0
@@ -109,6 +110,32 @@ export class MemoryOwner {
     return () => this.listeners.delete(listener)
   }
 
+  /** Keep the live bridge while the desktop restores its local server. */
+  beginDesktopRecovery(): void {
+    if (!this.bridge || !this.snapshot.profile.enabled || this.suspended || this.tasks?.signal.aborted !== false
+      || (this.desktopRecovery && !this.desktopRecovery.released)) {
+      return
+    }
+    const { promise, resolve } = Promise.withResolvers<boolean>()
+    this.desktopRecovery = { ready: promise, resolve, released: false, synchronized: false }
+    void this.publish().catch(() => undefined)
+  }
+
+  /** Release notification sync. Its next successful checkpoint completes recovery. */
+  releaseDesktopRecovery(available: boolean): boolean {
+    const recovery = this.desktopRecovery
+    if (!recovery)
+      return false
+    recovery.released = true
+    recovery.resolve(available)
+    return !this.suspended && this.tasks?.signal.aborted === false
+  }
+
+  private clearDesktopRecovery(): void {
+    this.desktopRecovery?.resolve(false)
+    this.desktopRecovery = undefined
+  }
+
   private async publish(): Promise<MemorySnapshot> {
     if (this.bridge) {
       const status = await this.bridge.status().catch(() => {
@@ -149,6 +176,13 @@ export class MemoryOwner {
       && this.conversationHost !== undefined && this.speechHost !== undefined
       && this.snapshot.connected
     const snapshot = structuredClone(this.snapshot)
+    if (this.desktopRecovery && !this.suspended) {
+      snapshot.recovering = true
+      snapshot.connected = false
+      snapshot.configured = false
+      snapshot.state = 'syncing'
+      snapshot.reason = 'sync_required'
+    }
     for (const listener of this.listeners)
       listener(structuredClone(snapshot))
     return snapshot
@@ -446,21 +480,43 @@ export class MemoryOwner {
     }
     const boundApi: typeof api = {
       ...api,
-      synchronize: options => api.synchronize({
-        ...options,
-        applyChanges: async (page) => {
-          assertStore(page.store_generation)
-          return options.applyChanges(page)
-        },
-        resetCacheAndOutbox: async (page) => {
-          assertStore(page.store_generation)
-          return options.resetCacheAndOutbox(page)
-        },
-        saveCheckpoint: async (checkpoint) => {
-          assertStore(checkpoint.store_generation)
-          await options.saveCheckpoint(checkpoint)
-        },
-      }),
+      synchronize: async (options) => {
+        const synchronize = () => api.synchronize({
+          ...options,
+          // Notification sync has a separate budget from turn preparation.
+          budgetMs: 5000,
+          applyChanges: async (page) => {
+            assertStore(page.store_generation)
+            return options.applyChanges(page)
+          },
+          resetCacheAndOutbox: async (page) => {
+            assertStore(page.store_generation)
+            return options.resetCacheAndOutbox(page)
+          },
+          saveCheckpoint: async (checkpoint) => {
+            assertStore(checkpoint.store_generation)
+            await options.saveCheckpoint(checkpoint)
+          },
+        })
+        let recovery = this.desktopRecovery
+        if (!recovery) {
+          try {
+            return await synchronize()
+          }
+          catch (error) {
+            // A request sent before sleep can time out while the server restarts.
+            recovery = this.desktopRecovery
+            if (!recovery || classifyFailure(error).kind !== 'retry')
+              throw error
+          }
+        }
+        if (!await recovery.ready)
+          throw new Error('memory.sync_required')
+        options.signal?.throwIfAborted()
+        const result = await synchronize()
+        recovery.synchronized = true
+        return result
+      },
     }
     const appIds = new Set<string>()
     const host: HostPorts = {
@@ -486,18 +542,25 @@ export class MemoryOwner {
     this.bridge = bridge
     this.appInstructionIds = appIds
     this.snapshot.identity = identity
-    if (settings.enabled)
-      await bridge.start()
-    else
-      await bridge.syncNotifications()
+    try {
+      if (settings.enabled)
+        await bridge.start()
+      else
+        await bridge.syncNotifications()
+      if (!bridge.synchronized)
+        throw new Error('memory.sync_required')
+    }
+    catch (error) {
+      // An incomplete initial reset has no notification loop to clear its pending state.
+      await this.stopConnection(false)
+      throw error
+    }
     if (!selectionCurrent()) {
       await bridge.disable().catch(() => undefined)
       if (this.bridge === bridge)
         this.bridge = undefined
       throw new Error('memory.owner_lost')
     }
-    if (!bridge.synchronized)
-      throw new Error('memory.sync_required')
     this.snapshot.connected = true
     this.snapshot.reason = null
     this.snapshot.lastSync = Date.now()
@@ -547,6 +610,8 @@ export class MemoryOwner {
         if (signal.aborted || this.bridge !== bridge)
           return
         attempt = 0
+        if (this.desktopRecovery?.synchronized)
+          this.clearDesktopRecovery()
         this.snapshot.connected = true
         this.snapshot.lastSync = Date.now()
         await this.publish()
@@ -563,6 +628,7 @@ export class MemoryOwner {
         }
         if (signal.aborted || this.bridge !== bridge)
           return
+        this.clearDesktopRecovery()
         if (!stopped)
           this.suspended = true
         this.snapshot.connected = false
@@ -592,6 +658,8 @@ export class MemoryOwner {
       await this.delay(signal, 250)
       if (signal.aborted)
         return
+      if (this.desktopRecovery)
+        continue
       try {
         await bridge.flushOutbox()
       }
@@ -603,6 +671,7 @@ export class MemoryOwner {
   }
 
   private async stopConnection(clearToken: boolean): Promise<void> {
+    this.clearDesktopRecovery()
     this.tasks?.abort()
     this.tasks = undefined
     this.selectionGeneration += 1
@@ -641,6 +710,8 @@ export class MemoryOwner {
       return { mode: 'blocked', reason: 'saved_settings_invalid', ownerGeneration: this.generation, selectionGeneration: this.selectionGeneration, expiresAt: deadlineAt }
     if (this.suspended)
       return { mode: 'blocked', reason: 'stop_unconfirmed', ownerGeneration: this.generation, selectionGeneration: this.selectionGeneration, expiresAt: deadlineAt }
+    if (this.desktopRecovery)
+      return { mode: 'blocked', reason: 'sync_required', ownerGeneration: this.generation, selectionGeneration: this.selectionGeneration, expiresAt: deadlineAt }
     if (this.conversationHost?.actor !== actor)
       throw new Error('memory.owner_lost')
     if (!Number.isFinite(deadlineAt) || deadlineAt <= Date.now() || deadlineAt > Date.now() + MEMORY_PREPARATION_TIMEOUT_MS)
@@ -678,8 +749,8 @@ export class MemoryOwner {
         await bridge.selectCard(input.cardId, { airiSessionId: input.sessionId })
         this.snapshot.selection = { cardId: input.cardId, airiSessionId: input.sessionId, modelKey }
       }
-      // Background synchronization can leave session creation pending. Surface its sanitized failure before preparing a turn.
-      if (bridge.synchronized)
+      // A ready bridge already has an open session. Retry setup only when background synchronization left it pending.
+      if (bridge.synchronized && bridge.state !== 'ready')
         await bridge.ensureSession(input.sessionId)
     }
     catch (cause) {
@@ -781,12 +852,12 @@ export class MemoryOwner {
 
   async gate(actor: string, referenceId: string, kind: 'initial' | 'continuation' | 'retry'): Promise<{ allow: boolean }> {
     const held = this.turns.get(referenceId)
-    if (!held || held.actor !== actor || !this.current(held) || (!held.firstSent && Date.now() >= held.deadlineAt))
+    if (this.desktopRecovery || !held || held.actor !== actor || !this.current(held) || (!held.firstSent && Date.now() >= held.deadlineAt))
       return { allow: false }
     if (!held.turn || !this.bridge)
       return { allow: false }
     const result = await this.bridge.beforeProviderRequest(held.turn, kind, held.controller.signal)
-    if (result.allow && this.current(held)) {
+    if (result.allow && !this.desktopRecovery && this.current(held)) {
       held.firstSent = true
       return { allow: true }
     }
@@ -830,8 +901,10 @@ export class MemoryOwner {
     if (!turn || !delivery)
       return
     switch (report.kind) {
-      case 'progress': turn.recordProgress(report.text)
-        break
+      case 'progress':
+        // Streaming progress changes only the in-memory text used on interruption.
+        turn.recordProgress(report.text)
+        return
       case 'llm-finished':
         held.assistantMessageId = report.assistantMessageId
         if (report.outcome === 'completed') {

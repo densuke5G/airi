@@ -22,6 +22,8 @@ microphone-unchanged: 'The microphone and original AIRI speech mute setting do n
 tool-model-help: 'Conversation actions require a model with tool support. For other models, use Zeno management.'
 notifications: 'Unacknowledged notifications'
 open-notifications: 'Open Zeno notifications'
+dismiss-notice: 'Close notification card'
+notice-dismiss-help: 'Closing this card leaves the notice unacknowledged in Zeno.'
 explicit-ack: 'Reading or hearing a notice does not acknowledge it. Snooze changes only the notification time.'
 ack: 'Acknowledge'
 snooze-ten: 'In 10 minutes'

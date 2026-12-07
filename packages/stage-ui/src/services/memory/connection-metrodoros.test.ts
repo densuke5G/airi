@@ -3,7 +3,8 @@ import type { MemoryPrepared, MemoryPrepareInput } from './contracts'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { MemoryConnectionClient } from './connection'
+import { MemoryConnectionClient, waitForMemoryReady } from './connection'
+import { emptyMemorySnapshot } from './contracts'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -101,6 +102,27 @@ describe('memoryConnectionClient acceptance', () => {
       expect(wire.prepare).toHaveBeenCalledWith(expect.any(String), request, request.deadlineAt)
       expect(wire.cancel).not.toHaveBeenCalled()
       client.dispose()
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('bounds the wait for startup and releases its subscription', async () => {
+    vi.useFakeTimers()
+    const snapshot = emptyMemorySnapshot()
+    snapshot.profile.enabled = true
+    snapshot.state = 'syncing'
+    const unsubscribe = vi.fn()
+    const client = new MemoryConnectionClient(transport({
+      command: vi.fn(async () => snapshot),
+      subscribe: vi.fn(() => unsubscribe),
+    }))
+    try {
+      const ready = waitForMemoryReady(client, new AbortController().signal).then(() => 'ready', error => error.message)
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(await ready).toBe('memory.sync_required')
+      expect(unsubscribe).toHaveBeenCalledOnce()
     }
     finally {
       vi.useRealTimers()

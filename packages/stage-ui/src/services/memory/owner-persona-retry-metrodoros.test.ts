@@ -1,6 +1,6 @@
 import type { RecallPacket } from '@metrodoros/contracts'
 
-import { MemoryStorage } from '@metrodoros/airi-adapter'
+import { MemoryBridge, MemoryStorage } from '@metrodoros/airi-adapter'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { emptyMemorySnapshot } from './contracts'
@@ -105,9 +105,9 @@ async function fixture() {
   await owner.registerHost('conversation', 'conversation', async () => true)
   await owner.registerHost('speech', 'speech', async () => true, async () => true)
   await owner.command({ kind: 'connect', token: 'synthetic-token' })
-  const prepare = (budgetMs = 1000) => {
+  const prepare = (userMessageId = 'user', referenceId = 'ref', budgetMs = 1000) => {
     const deadlineAt = Date.now() + budgetMs
-    return owner.prepare('conversation', 'ref', { conversation: { turns: [{ type: 'user', id: 'user', content: [{ type: 'text', text: 'Synthetic input' }] }] }, sessionId: 'airi-session', userMessageId: 'user', attemptId: 'attempt', deadlineAt, model: 'model', providerId: 'provider', cardId: 'test-card', inputKind: 'typed', appInstructionIds: [] }, deadlineAt)
+    return owner.prepare('conversation', referenceId, { conversation: { turns: [{ type: 'user', id: userMessageId, content: [{ type: 'text', text: 'Synthetic input' }] }] }, sessionId: 'airi-session', userMessageId, attemptId: 'attempt', deadlineAt, model: 'model', providerId: 'provider', cardId: 'test-card', inputKind: 'typed', appInstructionIds: [] }, deadlineAt)
   }
   return { owner, control, recalls, registrations, fetch, prepare }
 }
@@ -174,12 +174,47 @@ describe('persona confirmation after a registration conflict', () => {
   })
 })
 
+describe('preparation of consecutive turns', () => {
+  // ROOT CAUSE: Reopening a ready session performs a redundant outbox transaction inside the send deadline.
+  it('keeps a warm session usable when reopening it would exhaust the turn deadline', async () => {
+    const r = await fixture()
+    r.control.conflicts = 0
+    expect((await r.prepare()).mode).toBe('memory')
+    const reopen = vi.spyOn(MemoryBridge.prototype, 'ensureSession').mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 1001)
+    })
+    try {
+      expect((await r.prepare('next-user', 'next-ref')).mode).toBe('memory')
+      expect(await r.owner.gate('conversation', 'next-ref', 'initial')).toEqual({ allow: true })
+    }
+    finally {
+      reopen.mockRestore()
+    }
+  })
+
+  // ROOT CAUSE: Progress is in memory, but finalizing each update used to queue a read of the outbox.
+  it('records streaming progress without publishing a storage snapshot for each update', async () => {
+    const r = await fixture()
+    r.control.conflicts = 0
+    expect((await r.prepare()).mode).toBe('memory')
+    const publish = vi.fn()
+    const unsubscribe = r.owner.subscribe(publish)
+    try {
+      await Promise.all(['A', 'A longer', 'A longer response'].map(text => r.owner.report('conversation', 'ref', { kind: 'progress', text })))
+      expect(publish).not.toHaveBeenCalled()
+    }
+    finally {
+      unsubscribe()
+    }
+  })
+})
+
 describe('host preparation budget', () => {
   it.each([{ sendDelayMs: 0, allow: true }, { sendDelayMs: 3800, allow: false }])('keeps the original send deadline after slow privacy storage: $sendDelayMs ms', async ({ sendDelayMs, allow }) => {
     const r = await fixture()
     r.control.conflicts = 0
     r.control.persistenceMs = 1200
-    const result = r.prepare(5000)
+    const result = r.prepare('user', 'ref', 5000)
     await vi.advanceTimersByTimeAsync(1200)
     expect((await result).mode).toBe('memory')
     expect(r.recalls).toHaveLength(1)
@@ -189,7 +224,7 @@ describe('host preparation budget', () => {
 
   it('rejects host deadlines beyond the bounded preparation budget', async () => {
     const r = await fixture()
-    await expect(r.prepare(5001)).rejects.toThrow('memory.deadline_exceeded')
+    await expect(r.prepare('user', 'ref', 5001)).rejects.toThrow('memory.deadline_exceeded')
     expect(r.recalls).toHaveLength(0)
   })
 })
@@ -201,7 +236,7 @@ describe('sDK preparation within the host deadline', () => {
     const r = await fixture()
     r.control.conflicts = 0
     r.control.registrationMs = 1200
-    const result = r.prepare(5000)
+    const result = r.prepare('user', 'ref', 5000)
     await vi.advanceTimersByTimeAsync(1200)
     expect((await result).mode).toBe('memory')
     expect((await r.owner.gate('conversation', 'ref', 'initial')).allow).toBe(true)
@@ -210,7 +245,7 @@ describe('sDK preparation within the host deadline', () => {
   it.each([{ budgetMs: 3000, mode: 'memory' }, { budgetMs: 2000, mode: 'blocked' }])('keeps the original deadline across a slow persona retry: $budgetMs ms', async ({ budgetMs, mode }) => {
     const r = await fixture()
     r.control.registrationMs = 1200
-    const result = r.prepare(budgetMs)
+    const result = r.prepare('user', 'ref', budgetMs)
     await vi.advanceTimersByTimeAsync(2400)
     expect((await result).mode).toBe(mode)
     expect(r.registrations).toHaveLength(2)

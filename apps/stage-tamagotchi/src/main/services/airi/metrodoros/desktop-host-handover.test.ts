@@ -16,7 +16,7 @@ const boundary = vi.hoisted(() => ({
   directory: '',
   windows: [] as { id: number, once: EventEmitter['once'], webContents: EventEmitter }[],
   handlers: new Map<number, Map<unknown, (input: unknown) => Promise<unknown>>>(),
-  start: vi.fn<(profile: unknown, signal?: AbortSignal) => Promise<{ state: string }>>(),
+  start: vi.fn<(profile: unknown, signal?: AbortSignal, trigger?: 'startup' | 'resume') => Promise<{ state: string }>>(),
 }))
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
@@ -24,6 +24,7 @@ vi.mock('electron', async () => {
     app: Object.assign(new EventEmitter(), { getPath: () => boundary.directory, isReady: () => true }),
     BrowserWindow: { getAllWindows: () => boundary.windows },
     ipcMain: new EventEmitter(),
+    powerMonitor: new EventEmitter(),
     dialog: { showMessageBox: vi.fn() },
     safeStorage: { isEncryptionAvailable: () => false },
   }
@@ -62,12 +63,12 @@ afterEach(async () => {
     await rm(directory, { recursive: true, force: true })
 })
 
-async function setup() {
+async function setup(autoStart = true) {
   directory = await mkdtemp(join(tmpdir(), 'airi-startup-handover-'))
   boundary.directory = directory
   const memory = join(directory, 'metrodoros')
   await mkdir(memory)
-  await writeFile(join(memory, 'desktop-settings.json'), JSON.stringify({ ...createDefaultDesktopSettings(), autoStart: true }))
+  await writeFile(join(memory, 'desktop-settings.json'), JSON.stringify({ ...createDefaultDesktopSettings(), autoStart }))
   await writeFile(join(memory, 'settings.json'), JSON.stringify({ endpoint: 'http://127.0.0.1:47831', enabled: true, worldId: null, cardBindings: [], modelBindings: {} }))
   boundary.windows = [1, 2].map(id => Object.assign(new EventEmitter(), { id, webContents: new EventEmitter() }))
   const lifecycle: Lifecycle = { appHooks: {
@@ -116,5 +117,34 @@ describe('desktop startup during host handover', () => {
     await vi.waitFor(() => expect(boundary.start).toHaveBeenCalledTimes(1))
     await host(1, 'speech')
     expect(boundary.start).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('desktop recovery after sleep', () => {
+  it('checks the local server once per wake when the required hosts are registered', async () => {
+    boundary.start.mockResolvedValue({ state: 'existing' })
+    await setup()
+    const { powerMonitor } = await import('electron')
+    powerMonitor.emit('resume')
+    expect(boundary.start).not.toHaveBeenCalled()
+
+    await host(1, 'conversation')
+    await host(1, 'speech')
+    await vi.waitFor(() => expect(boundary.start).toHaveBeenCalledOnce())
+    powerMonitor.emit('suspend')
+    powerMonitor.emit('resume')
+    powerMonitor.emit('resume')
+    expect(boundary.start).toHaveBeenCalledTimes(2)
+    expect(boundary.start.mock.calls[1][2]).toBe('resume')
+  })
+
+  it('leaves the local server alone after wake when automatic startup is disabled', async () => {
+    await setup(false)
+    await host(1, 'conversation')
+    await host(1, 'speech')
+    const { powerMonitor } = await import('electron')
+    powerMonitor.emit('suspend')
+    powerMonitor.emit('resume')
+    expect(boundary.start).not.toHaveBeenCalled()
   })
 })

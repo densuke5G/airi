@@ -41,6 +41,11 @@ export const electronOpenSettings = defineInvokeEventa<void, { route?: string }>
 export const electronSettingsNavigate = defineEventa<{ route: string }>('eventa:event:electron:windows:settings:navigate')
 export const electronOpenChat = defineInvokeEventa('eventa:invoke:electron:windows:chat:open')
 
+export const electronPreparePushToTalk = defineInvokeEventa<void>('eventa:invoke:electron:push-to-talk:prepare')
+export const electronSetPushToTalkDucking = defineInvokeEventa<void, { active: boolean }>('eventa:invoke:electron:push-to-talk:ducking')
+export const electronSetPushToTalkShortcut = defineInvokeEventa<boolean, { enabled: boolean }>('eventa:invoke:electron:push-to-talk:shortcut')
+export const electronPushToTalkShortcutTriggered = defineEventa<ElectronShortcutTriggerPhase | 'cancel'>('eventa:event:electron:push-to-talk:shortcut-triggered')
+
 export const ioTraceRecordingChanged = defineEventa<IOTraceRecordingState>('eventa:event:electron:io-trace-recording:changed')
 export const ioTraceRecordingGet = defineInvokeEventa<IOTraceRecordingState>('eventa:invoke:electron:io-trace-recording:get')
 export const ioTraceRecordingSetEnabled = defineInvokeEventa<IOTraceRecordingState, { enabled: boolean }>('eventa:invoke:electron:io-trace-recording:set-enabled')

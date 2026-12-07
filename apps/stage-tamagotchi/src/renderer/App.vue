@@ -41,6 +41,7 @@ import {
   electronGetServerChannelConfig,
   electronGodotStageGetStatus,
   electronGodotStageStatusChanged,
+  electronOpenSettings,
   electronSettingsNavigate,
   i18nGetLocale,
   i18nSetLocale,
@@ -100,6 +101,18 @@ const isSpotlightWindow = initialRoutePath === '/spotlight'
 // The floating chat resizes from its own grip, which keeps the corner beside the character in place.
 const isFloatingChatWindow = initialRoutePath === '/chat-floating'
 const isSettingsWindow = initialRoutePath === '/settings' || initialRoutePath.startsWith('/settings/')
+const openSettings = useElectronEventaInvoke(electronOpenSettings)
+// Shared Stage controls use router links. Electron settings belong to a separate
+// window so navigation cannot replace the character in the transparent Stage.
+const stopSettingsNavigation = initialRoutePath === '/'
+  ? router.beforeEach(async (target) => {
+      if (target.path !== '/settings' && !target.path.startsWith('/settings/'))
+        return true
+
+      await openSettings({ route: target.fullPath })
+      return false
+    })
+  : undefined
 const stopIOTraceRecordingBridge = initialRoutePath === '/'
   ? initializeIOTraceRecordingBridge(context.value)
   : undefined
@@ -381,6 +394,7 @@ watch(themeColorsHueDynamic, () => {
 }, { immediate: true })
 
 onUnmounted(() => {
+  stopSettingsNavigation?.()
   stopIOTraceRecordingBridge?.()
   stopLeadershipListener?.()
   chatStore.dispose()

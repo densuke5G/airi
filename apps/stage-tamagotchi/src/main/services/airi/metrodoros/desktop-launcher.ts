@@ -35,10 +35,13 @@ type HealthProbe
   = | { kind: 'refused' }
     | { kind: 'ready' }
     | { kind: 'not_ready' }
+    | { kind: 'unavailable' }
     | { kind: 'conflict' }
 
 const STARTUP_DEADLINE_MS = 30_000
 const POLL_INTERVAL_MS = 100
+// Allow the server's five-second database shutdown grace to finish.
+const RESUME_RECHECK_DELAY_MS = 6_000
 
 function isHealthStatus(value: unknown): value is HealthResponse['status'] {
   return value === 'live' || value === 'ready' || value === 'not_ready' || value === 'draining'
@@ -116,7 +119,7 @@ async function probeEndpoint(endpoint: string, signal?: AbortSignal): Promise<He
       throw new Error('launcher.aborted')
     if (isConnectionRefused(error))
       return { kind: 'refused' }
-    return { kind: 'conflict' }
+    return { kind: 'unavailable' }
   }
 
   if (liveRes.status !== 200)
@@ -127,6 +130,8 @@ async function probeEndpoint(endpoint: string, signal?: AbortSignal): Promise<He
     liveBody = await liveRes.json()
   }
   catch {
+    if (signal?.aborted)
+      throw new Error('launcher.aborted')
     return { kind: 'conflict' }
   }
 
@@ -140,7 +145,7 @@ async function probeEndpoint(endpoint: string, signal?: AbortSignal): Promise<He
   catch {
     if (signal?.aborted)
       throw new Error('launcher.aborted')
-    return { kind: 'conflict' }
+    return { kind: 'unavailable' }
   }
 
   let readyBody: unknown
@@ -148,6 +153,8 @@ async function probeEndpoint(endpoint: string, signal?: AbortSignal): Promise<He
     readyBody = await readyRes.json()
   }
   catch {
+    if (signal?.aborted)
+      throw new Error('launcher.aborted')
     return { kind: 'conflict' }
   }
 
@@ -259,7 +266,7 @@ export class DesktopLauncher {
   /** The optional reader runs only for a new process, after validating its registered paths. */
   constructor(private readonly loadConsolidationKey?: (profile: LaunchProfile) => Promise<DesktopConsolidationKey | null>) {}
 
-  async ensureReady(profile: LaunchProfile, signal?: AbortSignal): Promise<LaunchResult> {
+  async ensureReady(profile: LaunchProfile, signal?: AbortSignal, trigger: 'startup' | 'resume' = 'startup'): Promise<LaunchResult> {
     if (this.disposed)
       throw new Error('launcher.disposed')
     if (signal?.aborted)
@@ -303,7 +310,7 @@ export class DesktopLauncher {
         if (launchSignal.aborted)
           throw new Error('launcher.aborted')
 
-        return await this.doLaunch(profile, launchSignal)
+        return await this.doLaunch(profile, launchSignal, trigger)
       }
       finally {
         cleanup()
@@ -351,10 +358,11 @@ export class DesktopLauncher {
     })
   }
 
-  private async doLaunch(profile: LaunchProfile, internalSignal: AbortSignal): Promise<LaunchResult> {
-    const deadlineAt = Date.now() + STARTUP_DEADLINE_MS
+  private async doLaunch(profile: LaunchProfile, internalSignal: AbortSignal, trigger: 'startup' | 'resume'): Promise<LaunchResult> {
+    const budgetMs = trigger === 'resume' ? 20_000 : STARTUP_DEADLINE_MS
+    const deadlineAt = Date.now() + budgetMs
     const timeoutController = new AbortController()
-    const timeoutTimer = setTimeout(() => timeoutController.abort(), STARTUP_DEADLINE_MS)
+    const timeoutTimer = setTimeout(() => timeoutController.abort(), budgetMs)
     const requestSignal = AbortSignal.any([internalSignal, timeoutController.signal])
     try {
       if (this.disposed)
@@ -362,12 +370,30 @@ export class DesktopLauncher {
       if (internalSignal.aborted)
         throw new Error('launcher.aborted')
 
-      const probe = await probeEndpoint(profile.endpoint, requestSignal)
+      let probe: HealthProbe
+      if (trigger === 'resume') {
+        const firstTimeout = AbortSignal.timeout(1_500)
+        const firstProbe = await probeEndpoint(profile.endpoint, AbortSignal.any([requestSignal, firstTimeout])).catch((error: unknown) => {
+          if (firstTimeout.aborted && !requestSignal.aborted)
+            return null
+          throw error
+        })
+        if (firstProbe?.kind === 'ready' || firstProbe?.kind === 'conflict') {
+          probe = firstProbe
+        }
+        else {
+          await delay(RESUME_RECHECK_DELAY_MS, requestSignal)
+          probe = await probeEndpoint(profile.endpoint, requestSignal)
+        }
+      }
+      else {
+        probe = await probeEndpoint(profile.endpoint, requestSignal)
+      }
       if (probe.kind === 'ready')
         return { state: 'existing' }
-      if (probe.kind === 'not_ready')
+      if (probe.kind === 'not_ready' || (trigger === 'resume' && probe.kind === 'unavailable'))
         throw new Error('launcher.not_ready')
-      if (probe.kind === 'conflict')
+      if (probe.kind !== 'refused')
         throw new Error('launcher.endpoint_conflict')
 
       if (!profile.nodePath || resolve(profile.nodePath) === resolve(process.execPath))
@@ -403,7 +429,7 @@ export class DesktopLauncher {
       await assertDataConfigMatchesEndpoint(profile.dataDir, profile.endpoint)
 
       const consolidationKey = await this.loadConsolidationKey?.(profile)
-      if (internalSignal.aborted)
+      if (requestSignal.aborted)
         throw new Error('launcher.aborted')
 
       let child: ChildProcess
@@ -464,7 +490,7 @@ export class DesktopLauncher {
             const pollProbe = await probeEndpoint(profile.endpoint, requestSignal)
             if (pollProbe.kind === 'ready')
               return { state: 'started' }
-            if (pollProbe.kind === 'conflict')
+            if (pollProbe.kind === 'conflict' || (trigger === 'startup' && pollProbe.kind === 'unavailable'))
               throw new Error('launcher.endpoint_conflict')
           }
           catch (error) {

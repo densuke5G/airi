@@ -44,15 +44,16 @@ import { OFFICIAL_SPEECH_PROVIDER_ID, OFFICIAL_SPEECH_STREAMING_PROVIDER_ID } fr
 import { bindSpeakingStateToPlaybackManager } from '../../libs/speech/playback-speaking-state'
 import { createStageTtsSession } from '../../libs/speech/tts-session'
 import { registerLive2DExpressionHost } from '../../services/live2d-expression'
-import { getMemoryConnection, getOptionalMemoryConnection } from '../../services/memory/connection'
+import { getMemoryConnection, getOptionalMemoryConnection, waitForMemoryReady } from '../../services/memory/connection'
 import { markPrivateSpeechTurn, memoryTracesProtected } from '../../services/memory/privacy'
 import { getSpeechBusContext, speechOutputGetPlaybackState } from '../../services/speech/bus'
 import { observeZenoConnection } from '../../services/zeno/connection'
-import { notificationPrefix } from '../../services/zeno/notification-prefix'
+import { notificationMessage, notificationSpeech } from '../../services/zeno/notification-speech'
 import { useLlmStreamingControlStore } from '../../stores/ai/chat-llm/streaming-control'
 import { useAudioContext, useSpeakingStore } from '../../stores/audio'
 import { useBackgroundStore } from '../../stores/background'
 import { useChatStore } from '../../stores/chat'
+import { useChatSessionStore } from '../../stores/chat/session-store'
 import { useAiriCardStore } from '../../stores/modules'
 import { useMemoryStore } from '../../stores/modules/memory'
 import { useSpeechStore } from '../../stores/modules/speech'
@@ -67,6 +68,7 @@ const props = withDefaults(defineProps<{
   cursorPosition?: { x: number, y: number }
   enableOrbitControls?: boolean
   paused?: boolean
+  zenoNoticeAvoidSide?: 'left' | 'right'
 }>(), {
   enableOrbitControls: true,
   paused: false,
@@ -177,14 +179,22 @@ let zenoCharacterVersion = 0
 let zenoSynthesis: AbortController | undefined
 const zenoAttempts = new Map<string, { request: ZenoSpeechRequest, started: boolean, done: boolean, failed: boolean, finish: (result: ZenoSpeechResult) => void }>()
 const zenoKnownIntents = new Set<string>()
+const { sending: chatSending } = storeToRefs(useChatStore())
+const chatSessions = useChatSessionStore()
+let zenoChatSessionId: string | undefined
+// Normal speech remains busy through synthesis and queue drain, including the gap before its first audio buffer.
+const zenoBlocked = computed(() => userSpeechState.value !== 'idle' || zenoConversationBusy.value
+  || chatSending.value || (expressionSpeechActivity.size > 0 && !zenoSession))
 
 async function authorizeZeno(intentId: string): Promise<boolean> {
   const attempt = zenoAttempts.get(intentId)
   if (!attempt)
     return !zenoKnownIntents.has(intentId)
-  if (speechMuted.value || userSpeechState.value !== 'idle' || zenoConversationBusy.value || attempt.request.generation !== zenoGeneration)
+  if (speechMuted.value || zenoBlocked.value || attempt.request.generation !== zenoGeneration)
     return false
-  return await zenoConnection?.authorize(attempt.request.claim.delivery.attempt_id!, zenoGeneration) ?? false
+  const allowed = await zenoConnection?.authorize(attempt.request.claim.delivery.attempt_id!, zenoGeneration)
+  return !!allowed && zenoAttempts.get(intentId) === attempt && !speechMuted.value && !zenoBlocked.value
+    && attempt.request.generation === zenoGeneration
 }
 
 const lastVrmInteractionAt = new Map<VrmInteractionTarget, number>()
@@ -285,7 +295,6 @@ function resetAssistantSpeechSurface(source: string) {
   }
 }
 
-const { sending: chatSending } = storeToRefs(useChatStore())
 watch(chatSending, (sending) => {
   if (!sending)
     zenoConversationBusy.value = false
@@ -308,6 +317,14 @@ const memoryStore = useMemoryStore()
 const memoryIntentRefs = new Map<string, string>()
 const memoryTtsStarts = new Map<string, number>()
 let stopMemorySpeechHost: (() => Promise<void>) | undefined
+let memoryRecovering = false
+let memoryPlaybackBlocked = false
+const stopMemoryRecovery = getOptionalMemoryConnection()?.subscribe((snapshot) => {
+  memoryRecovering = snapshot.recovering === true
+  if (memoryRecovering || snapshot.connected)
+    memoryPlaybackBlocked = memoryRecovering
+})
+onUnmounted(() => stopMemoryRecovery?.())
 
 function reportMemory(referenceId: string | undefined, report: import('../../services/memory/contracts').MemoryDeliveryReport) {
   if (referenceId)
@@ -444,9 +461,16 @@ async function playFunction(item: Parameters<Parameters<typeof createPlaybackMan
     await setupLipSync()
   }
 
-  const source = audioContext.createBufferSource()
   if (signal.aborted || speechMuted.value || !await authorizeZeno(item.intentId))
     throw new DOMException('Speech output inhibited', 'AbortError')
+  if (memoryIntentRefs.has(item.intentId)) {
+    // Hold this queue position until sync succeeds or the playback wait expires.
+    if (memoryRecovering)
+      await waitForMemoryReady(getMemoryConnection(), signal)
+    if (memoryPlaybackBlocked || signal.aborted || speechMuted.value)
+      throw new DOMException('Speech output inhibited', 'AbortError')
+  }
+  const source = audioContext.createBufferSource()
   const zenoAttempt = zenoAttempts.get(item.intentId)
   if (zenoAttempt)
     zenoAttempt.started = true
@@ -1029,7 +1053,7 @@ function openTtsSession(turnId: string, ownerId = activeCardId.value): StageTtsS
     intentOptions: () => ({
       turnId,
       ownerId,
-      priority: 'normal',
+      priority: ownerId.startsWith('zeno:') ? 'low' : 'normal',
       behavior: 'queue',
     }),
     hooks: {
@@ -1078,6 +1102,7 @@ watch(speechMuted, (muted) => {
 }, { immediate: true })
 
 chatHookCleanups.push(onBeforeMessageComposed(async (_message, context) => {
+  zenoChatSessionId = context.sessionId
   zenoConversationBusy.value = true
   await stopZeno()
   await publishZenoHost()
@@ -1281,7 +1306,7 @@ async function publishZenoHost() {
     return
   const speechState = speechMuted.value || userSpeechState.value === 'unknown'
     ? 'unknown'
-    : userSpeechState.value === 'busy' || zenoConversationBusy.value || (nowSpeaking.value && !zenoSession) ? 'busy' : 'idle'
+    : zenoBlocked.value ? 'busy' : 'idle'
   try {
     await zenoConnection.command({ kind: 'host', state: {
       active: speechRuntimeStore.isHost(),
@@ -1296,33 +1321,48 @@ async function publishZenoHost() {
 
 async function speakZeno(request: ZenoSpeechRequest): Promise<ZenoSpeechResult> {
   await stopZeno()
-  if (!zenoConnection || speechMuted.value || userSpeechState.value !== 'idle' || zenoConversationBusy.value)
+  const connection = zenoConnection
+  if (!connection || speechMuted.value || zenoBlocked.value)
     return 'suppressed'
   zenoGeneration = request.generation
   const controller = new AbortController()
   zenoSynthesis = controller
-  const prefix = request.claim.notification.source_kind === 'focus'
-    ? ''
-    : await notificationPrefix(JSON.stringify({
-        name: activeCard.value?.name,
-        personality: activeCard.value?.personality,
-        description: activeCard.value?.description,
-      }), controller.signal)
-  if (controller.signal.aborted || speechMuted.value || userSpeechState.value !== 'idle' || zenoConversationBusy.value
-    || !await zenoConnection.authorize(request.claim.delivery.attempt_id!, request.generation)) {
+  const sessionId = zenoChatSessionId && chatSessions.getSessionMessagesIfLoaded(zenoChatSessionId)
+    ? zenoChatSessionId
+    : await chatSessions.ensureCurrentSession()
+  if (!sessionId || controller.signal.aborted)
+    return 'suppressed'
+  const sessionGeneration = chatSessions.getSessionGeneration(sessionId)
+  const text = await notificationSpeech(JSON.stringify({
+    name: activeCard.value?.name,
+    personality: activeCard.value?.personality,
+    description: activeCard.value?.description,
+    systemPrompt: activeCard.value?.systemPrompt,
+  }), request.claim, controller.signal)
+  if (controller.signal.aborted || speechMuted.value || zenoBlocked.value)
+    return 'suppressed'
+  const authorized = await connection.authorize(request.claim.delivery.attempt_id!, request.generation)
+  if (connection !== zenoConnection || controller.signal.aborted || speechMuted.value || zenoBlocked.value || !authorized) {
     return 'suppressed'
   }
-  const facts = request.claim.notification.source_kind === 'focus'
-    ? request.claim.body
-    : `「${request.claim.title}」、${new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(request.claim.notification.due_at))}。`
+  // Leave time for the result report before Zeno expires this delivery attempt.
+  const remaining = Date.parse(request.claim.delivery.lease_until ?? '') - Date.now() - 1000
+  if (!(remaining > 0))
+    return 'suppressed'
+  if (sessionGeneration !== chatSessions.getSessionGeneration(sessionId) || !chatSessions.getSessionMessagesIfLoaded(sessionId))
+    return 'suppressed'
+  const message = notificationMessage(request.claim, text)
+  if (!chatSessions.getSessionMessages(sessionId).some(item => item.id === message.id))
+    chatSessions.appendSessionMessage(sessionId, message)
   const session = openTtsSession(`zeno:${request.claim.delivery.attempt_id}`, `zeno:${request.claim.delivery.attempt_id}`)
   zenoSession = session
   markPrivateSpeechTurn(session.intentId)
   zenoKnownIntents.add(session.intentId)
   return new Promise<ZenoSpeechResult>((resolve) => {
     const timer = setTimeout(() => {
-      void stopZeno()
-    }, 12000)
+      if (zenoSession === session)
+        void stopZeno()
+    }, remaining)
     const finish = (result: ZenoSpeechResult) => {
       if (!zenoAttempts.delete(session.intentId))
         return
@@ -1333,13 +1373,14 @@ async function speakZeno(request: ZenoSpeechRequest): Promise<ZenoSpeechResult> 
       resolve(result)
     }
     zenoAttempts.set(session.intentId, { request, started: false, done: false, failed: false, finish })
-    session.appendText(prefix + facts)
+    session.appendText(text)
     session.finishInput()
     session.end()
   })
 }
 
-speechPipeline.on('onSpeechRequestsComplete', ({ intentId }) => {
+// Segmentation can finish before any synthesized audio reaches playback.
+speechPipeline.on('onIntentEnd', (intentId) => {
   const attempt = zenoAttempts.get(intentId)
   if (attempt) {
     attempt.done = true
@@ -1379,12 +1420,13 @@ const stopZenoConnection = observeZenoConnection((connection) => {
     void publishZenoHost()
   })
 })
-watch([activeCard, activeSpeechProvider, activeSpeechModel, activeSpeechVoice, userSpeechState, nowSpeaking, zenoConversationBusy, speechMuted], () => {
-  if (userSpeechState.value !== 'idle' || zenoConversationBusy.value)
+watch([activeCard, activeSpeechProvider, activeSpeechModel, activeSpeechVoice, zenoBlocked, speechMuted], () => {
+  if (zenoBlocked.value)
     void stopZeno()
   void publishZenoHost()
 })
 watch([activeCard, activeSpeechProvider, activeSpeechModel, activeSpeechVoice], () => {
+  zenoChatSessionId = undefined
   zenoCharacterVersion++
   void stopZeno().then(publishZenoHost)
 }, { flush: 'sync' })
@@ -1514,7 +1556,7 @@ onUnmounted(() => {
         :model-id="stageModelSelected"
         @retry="retryStageRenderer"
       />
-      <ZenoNotice />
+      <ZenoNotice :avoid-side="zenoNoticeAvoidSide" />
     </div>
   </div>
 </template>

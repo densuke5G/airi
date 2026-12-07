@@ -310,6 +310,73 @@ describe('desktopLauncher', () => {
     expect(currentChild.listenerCount('exit')).toBe(0)
   })
 
+  it('rechecks a draining server after wake and starts it once after it stops listening', async () => {
+    vi.useFakeTimers()
+    const launcher = new DesktopLauncher()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ status: 'live' }))
+      .mockResolvedValueOnce(Response.json({ status: 'draining' }, { status: 503 }))
+      .mockRejectedValueOnce(connectionRefusedError())
+      .mockResolvedValueOnce(Response.json({ status: 'live' }))
+      .mockResolvedValueOnce(Response.json({ status: 'ready' }))
+    try {
+      const launch = launcher.ensureReady(defaultProfile, undefined, 'resume')
+      const result = expect(launch).resolves.toEqual({ state: 'started' })
+      await vi.advanceTimersByTimeAsync(5999)
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+      expect(spawnMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await result
+      expect(spawnMock).toHaveBeenCalledOnce()
+      expect(currentChild.kill).not.toHaveBeenCalled()
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { name: 'refusal', error: connectionRefusedError() },
+    { name: 'reset', error: new TypeError('Connection reset') },
+  ])('reuses the server if a connection $name clears by the second wake check', async ({ error }) => {
+    vi.useFakeTimers()
+    const launcher = new DesktopLauncher()
+    vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(Response.json({ status: 'live' }))
+      .mockResolvedValueOnce(Response.json({ status: 'ready' }))
+    try {
+      const launch = launcher.ensureReady(defaultProfile, undefined, 'resume')
+      const result = expect(launch).resolves.toEqual({ state: 'existing' })
+      await vi.advanceTimersByTimeAsync(6000)
+      await result
+      expect(spawnMock).not.toHaveBeenCalled()
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends a stalled wake check at the recovery deadline without spawning', async () => {
+    vi.useFakeTimers()
+    const launcher = new DesktopLauncher()
+    vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(connectionRefusedError())
+      .mockImplementation((_input, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      }))
+    try {
+      const launch = launcher.ensureReady(defaultProfile, undefined, 'resume')
+      const result = expect(launch).rejects.toThrow('launcher.timeout')
+      await vi.advanceTimersByTimeAsync(20_000)
+      await result
+      expect(spawnMock).not.toHaveBeenCalled()
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('fails with spawn_failed if child process emits an error during startup', async () => {
     const launcher = new DesktopLauncher()
 

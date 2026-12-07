@@ -19,7 +19,7 @@ import { formatHex } from 'culori'
 import { Mutex } from 'es-toolkit'
 import { storeToRefs } from 'pinia'
 import { DropShadowFilter } from 'pixi-filters'
-import { Live2DFactory, Live2DModel, MotionPriority } from 'pixi-live2d-display/cubism4'
+import { Cubism4InternalModel, Live2DFactory, Live2DModel, MotionPriority } from 'pixi-live2d-display/cubism4'
 import { computed, onMounted, onUnmounted, ref, shallowRef, toRef, watch } from 'vue'
 
 import {
@@ -42,6 +42,7 @@ import {
   useMotionUpdatePluginManualControl,
   useMotionUpdatePluginRuntimeMotionLoop,
 } from '../../../composables/live2d'
+import { applyEyesFirstFocus } from '../../../composables/live2d/cursor-focus'
 import { useFitModel } from '../../../composables/live2d/fit-model'
 import { Emotion, EmotionNeutralMotionName } from '../../../constants/emotions'
 import { ScreenAmbientLightFilter } from '../../../filters/screen-ambient-light'
@@ -371,6 +372,9 @@ async function performModelLoad() {
     const internalModel = model.value.internalModel
     const coreModel = internalModel.coreModel
     const motionManager = internalModel.motionManager
+    if (internalModel instanceof Cubism4InternalModel && 'AiriCursorFocus' in internalModel.settings.json && internalModel.settings.json.AiriCursorFocus === 'EyesFirst') {
+      internalModel.updateFocus = () => applyEyesFirstFocus(coreModel, internalModel.focusController)
+    }
     disableLive2DSdkBreath(internalModel)
     coreModel.setParameterValueById('ParamMouthOpenY', mouthOpenSize.value)
 

@@ -16,7 +16,7 @@ import { defineInvoke, defineInvokeHandler } from '@moeru/eventa'
 import { createContext } from '@moeru/eventa/adapters/electron/main'
 import { MemoryOwner } from '@proj-airi/stage-ui/services/memory/owner'
 import { protectMemoryTraces } from '@proj-airi/stage-ui/services/memory/privacy'
-import { app, BrowserWindow, dialog } from 'electron'
+import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 
 import * as v from 'valibot'
 
@@ -123,6 +123,7 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
   let owner: MemoryOwner
   let desktopSettings = await loadDesktopSettings(desktopSettingsPath)
   let memoryEndpoint = 'http://127.0.0.1:47831'
+  let memoryEnabled = false
   let credentialAvailable = false
   let credentialSaved = false
   let consolidationStatus: Awaited<ReturnType<ConsolidationKeyStore['status']>> = { saved: false, targetMatches: false, source: null, error: null }
@@ -132,6 +133,8 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
   let automaticConnectionSuppressed = false
   let automaticController: AbortController | undefined
   let automaticTask: Promise<void> | undefined
+  let resumeController: AbortController | undefined
+  let resumeHandled = false
   const hostRoles = new Map<string, Set<MemoryHostRole>>()
   const desktopContexts = new Map<number, ReturnType<typeof createContext>['context']>()
   const privateSessions = new Set<string>()
@@ -201,6 +204,9 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
     automaticController?.abort()
     automaticController = undefined
     automaticTask = undefined
+    resumeController?.abort()
+    resumeController = undefined
+    owner.releaseDesktopRecovery(false)
     if (suppress)
       automaticConnectionSuppressed = true
   }
@@ -231,7 +237,7 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
   }
 
   async function maybeConnectAutomatically(): Promise<void> {
-    if (!hasRegisteredHosts() || automaticTask || automaticConnectionSuppressed)
+    if (!hasRegisteredHosts() || automaticTask || resumeController || automaticConnectionSuppressed)
       return
 
     const generation = desktopGeneration
@@ -302,6 +308,52 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
         automaticTask = undefined
       }
     }
+  }
+
+  function canRecoverAfterSleep(): boolean {
+    return desktopSettings.autoStart && memoryEnabled && !automaticConnectionSuppressed && hasRegisteredHosts()
+  }
+
+  function onSuspend(): void {
+    resumeHandled = false
+    resumeController?.abort()
+    resumeController = undefined
+    if (canRecoverAfterSleep())
+      owner.beginDesktopRecovery()
+  }
+
+  async function onResume(): Promise<void> {
+    if (resumeHandled || !canRecoverAfterSleep())
+      return
+    resumeHandled = true
+    const controller = new AbortController()
+    resumeController = controller
+    owner.beginDesktopRecovery()
+    startupLaunchAttempted = true
+    let reconnect = false
+    try {
+      await launcher.ensureReady(launchProfile(true), controller.signal, 'resume')
+      if (controller.signal.aborted)
+        return
+      reconnect = !owner.releaseDesktopRecovery(true)
+      if (desktopError?.startsWith('launcher.')) {
+        desktopError = null
+        publishDesktopSettings()
+      }
+    }
+    catch (error) {
+      if (controller.signal.aborted)
+        return
+      owner.releaseDesktopRecovery(false)
+      desktopError = safeDesktopError(error)
+      publishDesktopSettings()
+    }
+    finally {
+      if (resumeController === controller)
+        resumeController = undefined
+    }
+    if (reconnect)
+      await maybeConnectAutomatically()
   }
 
   async function getDesktopSettingsSnapshot(): Promise<DesktopMemorySettingsSnapshot> {
@@ -532,6 +584,7 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
   })
   const initialSnapshot = await owner.command({ kind: 'snapshot' })
   memoryEndpoint = initialSnapshot.profile.endpoint
+  memoryEnabled = initialSnapshot.profile.enabled
   try {
     const status = await credentialStore.status()
     credentialAvailable = status.available
@@ -542,6 +595,7 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
     credentialSaved = false
   }
   owner.subscribe((snapshot) => {
+    memoryEnabled = snapshot.profile.enabled
     if (snapshot.profile.enabled)
       protectMemoryTraces()
     if (snapshot.profile.endpoint !== memoryEndpoint) {
@@ -606,15 +660,19 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
 
   const onWindow = (_event: Electron.Event, window: Window) => register(window)
   app.on('browser-window-created', onWindow)
+  powerMonitor.on('suspend', onSuspend)
+  powerMonitor.on('resume', onResume)
   for (const window of BrowserWindow.getAllWindows())
     register(window)
   options.lifecycle.appHooks.onStop(async () => {
     app.removeListener('browser-window-created', onWindow)
+    powerMonitor.off('suspend', onSuspend)
+    powerMonitor.off('resume', onResume)
     invalidateAutomaticWork(true)
     launcher.dispose()
     // Ask live hosts to stop before disposing their transports.
     await owner.dispose()
-    for (const cleanup of [...cleanups.values()])
+    for (const cleanup of cleanups.values())
       cleanup()
   })
   return { owner }

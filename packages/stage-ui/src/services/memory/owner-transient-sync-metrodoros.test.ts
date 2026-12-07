@@ -16,7 +16,7 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-async function fixture() {
+async function fixture(options: { connect?: boolean } = {}) {
   vi.useFakeTimers()
   const storage = new MemoryStorage()
   const control = {
@@ -27,6 +27,9 @@ async function fixture() {
     pendingPoll: null as Promise<Response> | null,
     invalidateAck: false,
     safetyEpoch: 0,
+    pollDelayMs: 0,
+    ackDelayMs: 0,
+    failInitialAck: false,
   }
   const requests: { route: string, at: number }[] = []
   const acknowledgments: AckChangesInput[] = []
@@ -34,6 +37,8 @@ async function fixture() {
     const url = new URL(String(input))
     requests.push({ route: url.pathname, at: Date.now() })
     if (url.pathname === '/v1/changes') {
+      if (control.pollDelayMs)
+        await new Promise(resolve => setTimeout(resolve, control.pollDelayMs))
       if (control.pendingPoll) {
         const pending = control.pendingPoll
         control.pendingPoll = null
@@ -46,6 +51,12 @@ async function fixture() {
       return Response.json({ items: [], next_cursor: control.cursor, store_generation: control.generation, safety_epoch: control.safetyEpoch, reset_required: !url.searchParams.has('after') || control.generation !== generation || control.safetyEpoch > 0 })
     }
     if (url.pathname === '/v1/changes/ack') {
+      if (control.failInitialAck) {
+        control.failInitialAck = false
+        return Response.json({ error: { code: 'DEADLINE_EXCEEDED', message: 'Synthetic initial acknowledgment timeout', retryable: true, request_id: crypto.randomUUID() } }, { status: 504 })
+      }
+      if (control.ackDelayMs)
+        await new Promise(resolve => setTimeout(resolve, control.ackDelayMs))
       acknowledgments.push(JSON.parse(String(options?.body)) as AckChangesInput)
       if (control.invalidateAck) {
         control.invalidateAck = false
@@ -75,11 +86,46 @@ async function fixture() {
   owners.push(owner)
   await owner.registerHost('conversation', 'conversation', async () => control.stopConfirmed)
   await owner.registerHost('speech', 'speech', async () => control.stopConfirmed, async () => true)
-  expect((await owner.command({ kind: 'connect', token: 'synthetic-token' })).connected).toBe(true)
+  if (options.connect !== false)
+    expect((await owner.command({ kind: 'connect', token: 'synthetic-token' })).connected).toBe(true)
   return { owner, control, requests, storage, acknowledgments }
 }
 
 describe('notification failures during an established conversation', () => {
+  it('discards a failed initial synchronization instead of retaining a forget-pending bridge', async () => {
+    const { owner, control } = await fixture({ connect: false })
+    control.failInitialAck = true
+    await expect(owner.command({ kind: 'connect', token: 'synthetic-token' })).rejects.toThrow('memory.sync_required')
+    expect((await owner.command({ kind: 'snapshot' })).reason).not.toBe('forget_pending')
+    expect((await owner.command({ kind: 'connect', token: 'synthetic-token' })).connected).toBe(true)
+  })
+
+  // ROOT CAUSE: Background synchronization used the one-second client default and interrupted active conversations during short stalls.
+  it.each(['poll', 'ack'] as const)('keeps the conversation connected while a background notification %s takes more than one second', async (stage) => {
+    const { owner, control, storage } = await fixture()
+    if (stage === 'poll')
+      control.pollDelayMs = 1500
+    else
+      control.ackDelayMs = 1500
+    control.cursor = 'cursor-after-slow-poll'
+    await vi.advanceTimersByTimeAsync(1600)
+    expect((await owner.command({ kind: 'snapshot' })).connected).toBe(true)
+    control.pollDelayMs = 0
+    control.ackDelayMs = 0
+    await vi.advanceTimersByTimeAsync(500)
+    expect((await storage.read()).checkpoint?.cursor).toBe('cursor-after-slow-poll')
+    expect((await owner.command({ kind: 'snapshot' })).connected).toBe(true)
+  })
+
+  it('still disconnects when a background notification poll exceeds five seconds', async () => {
+    const { owner, control } = await fixture()
+    control.pendingPoll = new Promise(() => {})
+    await vi.advanceTimersByTimeAsync(5400)
+    expect((await owner.command({ kind: 'snapshot' })).connected).toBe(true)
+    await vi.advanceTimersByTimeAsync(101)
+    expect((await owner.command({ kind: 'snapshot' })).connected).toBe(false)
+  })
+
   // ROOT CAUSE:
   // One transient poll failure aborted both background loops permanently. Retry the same authenticated bridge after confirmed output stop.
   it.each([
@@ -109,6 +155,62 @@ describe('notification failures during an established conversation', () => {
     expect((await owner.command({ kind: 'snapshot' })).connected).toBe(false)
     control.failure = null
     await vi.advanceTimersByTimeAsync(1500)
+    expect((await owner.command({ kind: 'snapshot' })).connected).toBe(true)
+  })
+
+  it('keeps the authenticated bridge and waits for a fresh checkpoint after sleep', async () => {
+    const { owner, control, requests, storage } = await fixture()
+    const pending = Promise.withResolvers<Response>()
+    control.pendingPoll = pending.promise
+    await vi.advanceTimersByTimeAsync(500)
+    expect(control.pendingPoll).toBeNull()
+    const polls = requests.filter(request => request.route === '/v1/changes').length
+    owner.beginDesktopRecovery()
+    pending.reject(new TypeError('Connection closed while asleep'))
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(await owner.command({ kind: 'snapshot' })).toMatchObject({ recovering: true, connected: false })
+    expect(requests.filter(request => request.route === '/v1/changes')).toHaveLength(polls)
+
+    control.cursor = 'cursor-after-wake'
+    expect(owner.releaseDesktopRecovery(true)).toBe(true)
+    await vi.advanceTimersByTimeAsync(500)
+    const snapshot = await owner.command({ kind: 'snapshot' })
+    expect(snapshot.recovering).toBeUndefined()
+    expect(snapshot.connected).toBe(true)
+    expect((await storage.read()).checkpoint?.cursor).toBe('cursor-after-wake')
+    expect(requests.filter(request => request.route === '/v1/airi/connection')).toHaveLength(1)
+  })
+
+  it('ends the recovery wait on failure and leaves the connection stopped', async () => {
+    const { owner, requests } = await fixture()
+    owner.beginDesktopRecovery()
+    await vi.advanceTimersByTimeAsync(500)
+    const count = requests.length
+    expect(owner.releaseDesktopRecovery(false)).toBe(true)
+    await vi.advanceTimersByTimeAsync(30_000)
+    const snapshot = await owner.command({ kind: 'snapshot' })
+    expect(snapshot.recovering).toBeUndefined()
+    expect(snapshot.connected).toBe(false)
+    expect(requests).toHaveLength(count)
+  })
+
+  it('keeps waiting when a poll sent before sleep returns successfully after wake', async () => {
+    const { owner, control, storage } = await fixture()
+    const pending = Promise.withResolvers<Response>()
+    control.pendingPoll = pending.promise
+    await vi.advanceTimersByTimeAsync(500)
+    expect(control.pendingPoll).toBeNull()
+    owner.beginDesktopRecovery()
+    expect(owner.releaseDesktopRecovery(true)).toBe(true)
+    control.cursor = 'old-poll'
+    pending.resolve(Response.json({ items: [], next_cursor: control.cursor, store_generation: generation, safety_epoch: 0, reset_required: false }))
+    await vi.advanceTimersByTimeAsync(10)
+    expect((await storage.read()).checkpoint?.cursor).toBe('old-poll')
+    expect(await owner.command({ kind: 'snapshot' })).toMatchObject({ recovering: true, connected: false })
+
+    control.cursor = 'fresh-poll'
+    await vi.advanceTimersByTimeAsync(500)
+    expect((await storage.read()).checkpoint?.cursor).toBe('fresh-poll')
     expect((await owner.command({ kind: 'snapshot' })).connected).toBe(true)
   })
 

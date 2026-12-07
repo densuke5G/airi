@@ -36,6 +36,7 @@ import {
   electronGetWindowLifecycleState,
   electronGodotStageGetStatus,
   electronMcpListTools,
+  electronOpenSettings,
   i18nGetLocale,
   i18nSetLocale,
 } from '../shared/eventa'
@@ -173,6 +174,8 @@ async function renderStage(routePath: string, search: string) {
   const bridge = connectElectron()
   const reports: PluginCapabilityPayload[] = []
   const errors: unknown[] = []
+  const openSettings = vi.fn()
+  defineInvokeHandler(bridge.main, electronOpenSettings, payload => openSettings(payload))
   defineInvokeHandler(bridge.main, electronPluginUpdateCapability, (payload) => {
     reports.push(payload)
     return { ...payload, updatedAt: Date.now() }
@@ -330,8 +333,10 @@ async function renderStage(routePath: string, search: string) {
     initializeCharacter,
     leader,
     listProviders: defineInvoke(bridge.main, pluginProtocolListProviders),
+    openSettings,
     pinia,
     reports,
+    router,
     runtime: rendererRuntime,
   }
 }
@@ -348,6 +353,31 @@ afterEach(() => {
 })
 
 describe('renderer startup', () => {
+  // ROOT CAUSE:
+  // The Zeno notice routed the transparent Stage window to its settings page.
+  // The settings window must own that navigation so the character stays mounted.
+  it('opens Zeno settings in their own window and retains the Stage route', async () => {
+    const stage = await renderStage('/', '?synced-leader=true')
+    await expect.poll(() => inference.loadModel.mock.calls, { timeout: 5000 }).toHaveLength(1)
+
+    await stage.router.push('/settings/zeno')
+
+    expect(stage.openSettings).toHaveBeenCalledExactlyOnceWith({ route: '/settings/zeno' })
+    expect(stage.router.currentRoute.value.path).toBe('/')
+    expect(stage.errors).toEqual([])
+  }, 15000)
+
+  it('navigates within the settings window without opening another window', async () => {
+    const stage = await renderStage('/settings', '?stage-runtime=minimal&synced-leader=false')
+    await expect.poll(() => useChatSessionStore(stage.pinia).isReady, { timeout: 5000 }).toBe(true)
+
+    await stage.router.push('/settings/zeno')
+
+    expect(stage.openSettings).not.toHaveBeenCalled()
+    expect(stage.router.currentRoute.value.path).toBe('/settings/zeno')
+    expect(stage.errors).toEqual([])
+  }, 15000)
+
   // ROOT CAUSE:
   //
   // The full runtime awaited a mouse RPC after its main-process handler was removed.

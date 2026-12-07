@@ -44,6 +44,10 @@ pages:
       spotlight:
         title: Spotlight shortcut
         description: Click the shortcut, then press a new shortcut. Press Esc to cancel.
+      push-to-talk:
+        title: Push-to-Talk shortcut
+        description: Hold {shortcut} to talk while the AIRI stage is open, even when another app has focus. Release the keys to send.
+        failed: Could not enable the Push-to-Talk shortcut.
       actions:
         recording: Press keys
         reset: Reset

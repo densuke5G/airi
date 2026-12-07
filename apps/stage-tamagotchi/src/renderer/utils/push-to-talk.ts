@@ -2,6 +2,7 @@ import { shallowRef } from 'vue'
 
 /** The stage uses these phases to suspend automatic input and show recording progress. */
 export type PushToTalkState = 'idle' | 'starting' | 'recording' | 'transcribing' | 'cancelling'
+export type PushToTalkSource = 'button' | 'shortcut'
 
 /** Microphone and recorder IO owned by the stage. Restoration never changes the saved microphone preference. */
 export interface PushToTalkOperations {
@@ -17,13 +18,15 @@ export class PushToTalk {
   private startPromise?: Promise<boolean>
   private closePromise?: Promise<void>
   private cancelled = false
+  private source?: PushToTalkSource
 
   constructor(private readonly operations: PushToTalkOperations) {}
 
-  async start() {
+  async start(source: PushToTalkSource = 'button') {
     if (this.state.value !== 'idle' || this.closePromise)
       return
     this.cancelled = false
+    this.source = source
     this.state.value = 'starting'
     const starting = Promise.resolve().then(this.operations.start)
     this.startPromise = starting
@@ -42,11 +45,15 @@ export class PushToTalk {
     }
   }
 
-  async finish() {
+  async finish(source: PushToTalkSource = 'button') {
+    if (source !== this.source)
+      return
     await this.close(false)
   }
 
-  async cancel() {
+  async cancel(source?: PushToTalkSource) {
+    if (source && source !== this.source)
+      return
     this.cancelled = true
     if (this.closePromise) {
       // Invalidate a pending recognition without creating a second restoration owner.
@@ -74,6 +81,7 @@ export class PushToTalk {
       }
       finally {
         this.startPromise = undefined
+        this.source = undefined
         // Automatic listening can resume during restoration, but new presses wait for closing to finish.
         this.state.value = 'idle'
         await this.operations.restore()

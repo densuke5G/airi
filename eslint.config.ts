@@ -32,6 +32,7 @@ export default defineConfig({
     'docs/superpowers/**',
     '.agents/**',
     '.github/**',
+    '**/*.cs',
     'CLAUDE.md', // Skip the symbolic link
   ],
 }, {

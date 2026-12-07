@@ -94,6 +94,7 @@ function createSetupMainWindowParams(): SetupMainWindowParams {
     mcpStdioManager: {} as SetupMainWindowParams['mcpStdioManager'],
     i18n: {} as SetupMainWindowParams['i18n'],
     onboardingWindowManager: {} as SetupMainWindowParams['onboardingWindowManager'],
+    globalShortcut: {} as SetupMainWindowParams['globalShortcut'],
     ioTraceRecording: new IOTraceRecordingService({
       directory: '',
       getStoredEnabled: vi.fn(() => false),

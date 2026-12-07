@@ -1,3 +1,5 @@
+import type { DesktopStartupPorts } from './desktop-startup'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import { createDefaultDesktopSettings, runDesktopStartup } from './desktop-startup'
@@ -77,5 +79,38 @@ describe('desktop startup options', () => {
 
     expect(loadCredential).not.toHaveBeenCalled()
     expect(connect).not.toHaveBeenCalled()
+  })
+
+  it('retries a transient initial synchronization failure with the same stored identity', async () => {
+    vi.useFakeTimers()
+    const connect = vi.fn<DesktopStartupPorts['connect']>()
+      .mockRejectedValueOnce(new Error('memory.sync_required'))
+      .mockResolvedValue(undefined)
+    try {
+      const startup = runDesktopStartup({ profileEnabled: true, autoStart: false, autoConnect: true, rememberToken: true, needsRegistration: false }, {
+        startServer: async () => {},
+        loadCredential: async () => credential,
+        connect,
+      }).then(() => true, () => false)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await startup).toBe(true)
+      expect(connect).toHaveBeenCalledTimes(2)
+      expect(connect.mock.calls[0][1]).toEqual(connect.mock.calls[1][1])
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry rejected credentials during automatic startup', async () => {
+    const connect = vi.fn(async () => {
+      throw new Error('memory.unauthenticated')
+    })
+    await expect(runDesktopStartup({ profileEnabled: true, autoStart: false, autoConnect: true, rememberToken: true, needsRegistration: false }, {
+      startServer: async () => {},
+      loadCredential: async () => credential,
+      connect,
+    })).rejects.toThrow('memory.unauthenticated')
+    expect(connect).toHaveBeenCalledOnce()
   })
 })

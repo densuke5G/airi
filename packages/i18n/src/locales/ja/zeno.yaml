@@ -22,6 +22,8 @@ microphone-unchanged: 'マイクとAIRI本来の音声ミュート設定は変�
 tool-model-help: '会話操作にはツール対応モデルが必要です。非対応モデルではZenoの管理画面を利用してください。'
 notifications: '未確認の通知'
 open-notifications: 'Zenoの通知を開く'
+dismiss-notice: '通知カードを閉じる'
+notice-dismiss-help: 'カードを閉じても、Zenoに未確認の通知として残ります。'
 explicit-ack: '表示・読み上げだけでは確認済みにしません。再通知では通知時刻だけを変更します。'
 ack: '確認済みにする'
 snooze-ten: '10分後'

@@ -10,6 +10,7 @@ import type { ToolCallRerunPayload } from './tool-call-rerun'
 import { errorMessageFrom } from '@moeru/std'
 import { createChatOrchestratorRuntime, renderConversationPreview } from '@proj-airi/core-agent'
 import { IOAttributes, IOEvents, IOSpanNames, IOSubsystems } from '@proj-airi/stage-shared'
+import { cloneDeep } from 'es-toolkit'
 import { nanoid } from 'nanoid'
 import { defineStore, storeToRefs } from 'pinia'
 import { computed, shallowRef, toRaw, watch } from 'vue'
@@ -27,9 +28,10 @@ import {
   AIRI_CHAT_ROUND_ID_HEADER,
   AIRI_CHAT_SESSION_ID_HEADER,
 } from '../libs/product-signals/headers'
-import { getMemoryConnection, getOptionalMemoryConnection } from '../services/memory/connection'
+import { getMemoryConnection, getOptionalMemoryConnection, waitForMemoryReady } from '../services/memory/connection'
 import { MEMORY_PREPARATION_TIMEOUT_MS } from '../services/memory/contracts'
 import { restoreMemorySourceText } from '../services/memory/source-text'
+import { createZenoPlanningContext } from '../services/zeno/planning-context'
 import { createPresentedZenoContext } from '../services/zeno/presented-notice'
 import { useLLM } from './ai/chat-llm/llm'
 import { resolveLlmTools } from './ai/chat-llm/tool-resolver'
@@ -472,6 +474,8 @@ export const useChatStore = defineStore('chat', () => {
   let runtime: ReturnType<typeof createChatOrchestratorRuntime>
 
   async function registerMemoryHost(): Promise<void> {
+    if (memoryHostPromise)
+      return memoryHostPromise
     if (stopMemoryHost || !getOptionalMemoryConnection())
       return
     memoryHostPromise ??= (async () => {
@@ -519,7 +523,12 @@ export const useChatStore = defineStore('chat', () => {
         return source?.id ? [{ ...turn, id: source.id }] : []
       })
       if (enabled) {
-        turns.unshift({ type: 'system', id: appId, authority: 'system', content: [{ type: 'text', text: [chatSession.applicationInstructions, runtimePrompt.value, llmToolsetPromptsStore.activeToolsetPrompt].filter(Boolean).join('\n\n') }] })
+        // Memory rebuilds the user turn from its original text and keeps trusted application instructions.
+        const planning = createZenoPlanningContext()
+        const instructions = [chatSession.applicationInstructions, runtimePrompt.value, llmToolsetPromptsStore.activeToolsetPrompt]
+        if (planning)
+          instructions.push(`${planning.contextId}: ${planning.text}`)
+        turns.unshift({ type: 'system', id: appId, authority: 'system', content: [{ type: 'text', text: instructions.filter(Boolean).join('\n\n') }] })
       }
       try {
         const prepared = await getMemoryConnection().prepare({
@@ -551,7 +560,10 @@ export const useChatStore = defineStore('chat', () => {
     },
     session: {
       ensureSession: sessionId => chatSession.ensureSession(sessionId),
-      getSessionMessages: sessionId => chatSession.getSessionMessages(sessionId).map(message => toRaw(message)),
+      // External notices appear in the transcript without becoming user turns or memory-writing conversation output.
+      getSessionMessages: sessionId => chatSession.getSessionMessages(sessionId)
+        .filter(message => message.context?.metadata?.source.id !== 'zeno_notification')
+        .map(message => toRaw(message)),
       appendSessionMessage: (sessionId, message) => chatSession.appendSessionMessage(sessionId, message),
       commitUserMessage: (sessionId, message) => chatSession.commitUserMessage(sessionId, message),
       getSessionGeneration: sessionId => chatSession.getSessionGeneration(sessionId),
@@ -563,6 +575,9 @@ export const useChatStore = defineStore('chat', () => {
         const notice = createPresentedZenoContext()
         if (notice)
           snapshot[notice.contextId] = [notice]
+        const planning = createZenoPlanningContext()
+        if (planning)
+          snapshot[planning.contextId] = [planning]
         // Account data belongs to this request, not the persistent context registry.
         // A signed-out request therefore cannot inherit the previous account snapshot.
         const account = createUserAccountContext(authStore)
@@ -590,7 +605,7 @@ export const useChatStore = defineStore('chat', () => {
       createMinecraftContext,
     ],
     createId: nanoid,
-    unwrapMessage: message => toRaw(message),
+    unwrapMessage: cloneDeep,
     onStateChange: syncRuntimeState,
     onSendSettled: settleOwnedActiveTurnSpan,
     ...analyticsHooks,
@@ -668,6 +683,11 @@ export const useChatStore = defineStore('chat', () => {
     }
     const prepared = (async () => {
       captured.signal.throwIfAborted()
+      if (getOptionalMemoryConnection()) {
+        await registerMemoryHost()
+        await waitForMemoryReady(getMemoryConnection(), captured.signal)
+        captured.signal.throwIfAborted()
+      }
       const stickers = captured.stickers ?? await stickersStore.selectCatalogForReply()
       captured.signal.throwIfAborted()
       if (chatSession.getSessionGeneration(sessionId) !== generation)
@@ -733,6 +753,12 @@ export const useChatStore = defineStore('chat', () => {
     if (!chatReady.value)
       throw new Error('No active chat provider or model configured')
 
+    if (getOptionalMemoryConnection()) {
+      await registerMemoryHost()
+      await waitForMemoryReady(getMemoryConnection(), signal)
+      signal.throwIfAborted()
+    }
+
     const stickers = await stickersStore.selectCatalogForReply()
     signal.throwIfAborted()
 
@@ -793,7 +819,7 @@ export const useChatStore = defineStore('chat', () => {
       throw new Error('Chat session was removed before send completed')
 
     return {
-      messages: completedMessages.slice(messageCount).map(message => structuredClone(toRaw(message))),
+      messages: cloneDeep(completedMessages.slice(messageCount)),
       sessionId: payload.sessionId,
     }
   }

@@ -51,6 +51,7 @@ export async function setupZenoService(options: { ipcMain: IpcMain, lifecycle: L
   let stopEvents: (() => void) | undefined
   let reconnect: ReturnType<typeof setTimeout> | undefined
   let connectionGeneration = 0
+  let planningClockRevision = -1
   let localMuteLatch = false
   let configured: v.InferOutput<typeof savedConnection> | undefined
   let snapshot: ZenoSnapshot = { connected: false, endpoint: 'http://127.0.0.1:47841', paired: false, error: null, mute: null, notifications: [] }
@@ -58,6 +59,23 @@ export async function setupZenoService(options: { ipcMain: IpcMain, lifecycle: L
   function publish() {
     for (const transport of contexts.values())
       transport.context.emit(zenoSnapshot, snapshot)
+  }
+
+  function updatePlanningClock(serverTime: string, timeZone: string, revision: number) {
+    const offsetMs = Date.parse(serverTime) - Date.now()
+    if (revision < planningClockRevision || !Number.isFinite(offsetMs))
+      return
+    planningClockRevision = revision
+    snapshot = { ...snapshot, planningClock: { timeZone, offsetMs } }
+  }
+
+  async function refreshPlanningClock() {
+    const version = connectionGeneration
+    const settings = await client?.getSettings().catch(() => undefined)
+    if (!settings || version !== connectionGeneration)
+      return
+    updatePlanningClock(settings.server_time, settings.data.timezone, settings.revision)
+    publish()
   }
 
   function state(): HeartbeatInput {
@@ -105,12 +123,20 @@ export async function setupZenoService(options: { ipcMain: IpcMain, lifecycle: L
       reconnect = setTimeout(() => {
         reconnect = undefined
         subscribe()
+        void refreshPlanningClock()
       }, 5000)
     }
     stopEvents = client.subscribeEvents({
-      onEvent: () => { void synchronize().then(() => runner?.refresh()).catch(failed) },
+      onEvent: (event) => {
+        if (event.event === 'settings.updated')
+          void refreshPlanningClock()
+        void synchronize().then(() => runner?.refresh()).catch(failed)
+      },
       onMuteSafety: () => { void synchronize().catch(failed) },
-      onReset: () => { void synchronize().catch(failed) },
+      onReset: () => {
+        void refreshPlanningClock()
+        void synchronize().catch(failed)
+      },
       onError: again,
       onDisconnect: again,
     })
@@ -118,6 +144,8 @@ export async function setupZenoService(options: { ipcMain: IpcMain, lifecycle: L
 
   async function close() {
     connectionGeneration++
+    planningClockRevision = -1
+    snapshot = { ...snapshot, planningClock: undefined }
     stopHeartbeat?.()
     stopEvents?.()
     stopHeartbeat = undefined
@@ -134,11 +162,15 @@ export async function setupZenoService(options: { ipcMain: IpcMain, lifecycle: L
   async function connect(next: v.InferOutput<typeof savedConnection>) {
     await close()
     configured = next
-    client = new AiriAdapterClient({ baseUrl: next.endpoint, bearerToken: next.token })
-    await client.getSnapshot()
+    const version = connectionGeneration
+    const current = new AiriAdapterClient({ baseUrl: next.endpoint, bearerToken: next.token })
+    client = current
+    const initial = await current.getSnapshot()
+    if (version !== connectionGeneration)
+      return
+    updatePlanningClock(initial.server_time, initial.data.settings.timezone, initial.revision)
     await credentials.write(next)
     snapshot = { ...snapshot, endpoint: next.endpoint, paired: true }
-    const current = client
     tools = new ConversationTools(current, definitions as ToolDefinition[], {
       get: async (key) => {
         const record = records.get(key) ?? new EncryptedRecordStore(join(directory, 'calls', key), 'credential')

@@ -3,7 +3,7 @@ import type { HearingTranscriptionResult } from '../../../stores/modules/hearing
 
 import { errorMessageFromValue } from '@proj-airi/stage-shared'
 import { Button, FieldCombobox, FieldRange } from '@proj-airi/ui'
-import { until } from '@vueuse/core'
+import { until, useLocalStorage } from '@vueuse/core'
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -24,7 +24,7 @@ const { audioInputs, audioInputOptions, selectedAudioInput, stream, stopStream, 
 const { volumeLevel, stopAnalyzer, startAnalyzer } = useAudioAnalyzer()
 const { startRecord, stopRecord, onStopRecord } = useAudioRecorder(stream)
 
-const speakingThreshold = ref(25) // 0-100 (for volume-based fallback)
+const speakingThreshold = useLocalStorage('settings/hearing/transcription-playground-sensitivity', 25, { flush: 'sync' })
 const isMonitoring = ref(false)
 const isSpeaking = ref(false)
 

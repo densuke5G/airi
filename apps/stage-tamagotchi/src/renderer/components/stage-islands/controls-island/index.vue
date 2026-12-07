@@ -140,6 +140,7 @@ const concealed = computed(() => props.cursorAway && !expanded.value && !isBlock
 defineExpose({
   get element() { return islandElement.value },
   get isOutside() { return isOutside.value },
+  get dockedSide() { return isLeft.value ? 'left' : 'right' },
   get overlayActive() { return blockingOverlays.size > 0 || pressed.value },
   get hearingDialogOpen() { return blockingOverlays.has('hearing') },
   set hearingDialogOpen(v: boolean) { setOverlay('hearing', v) },
@@ -277,6 +278,7 @@ function resetMainWindowPosition() {
       'fixed max-h-[calc(100dvh-1rem)] max-w-[calc(100dvw-1rem)]',
       islandPositionClasses,
       islandMotionClasses,
+      panelPresent ? 'z-25' : '',
     ]"
   >
     <!-- Probes track viewport/rem sizes without adding scrollable overflow. -->

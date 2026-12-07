@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import type { ShortcutAccelerator, ShortcutFailureReason } from '@proj-airi/stage-shared/global-shortcut'
 
+import { electron } from '@proj-airi/electron-eventa'
 import { useElectronEventaInvoke } from '@proj-airi/electron-vueuse'
 import { formatAccelerator, ShortcutFailureReasons } from '@proj-airi/stage-shared/global-shortcut'
 import { useAnalytics } from '@proj-airi/stage-ui/composables'
-import { Button } from '@proj-airi/ui'
+import { Button, FieldCheckbox } from '@proj-airi/ui'
+import { useAsyncState } from '@vueuse/core'
+import { storeToRefs } from 'pinia'
 import { isMacOS } from 'std-env'
 import { computed, onMounted, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -14,13 +17,18 @@ import {
   electronSpotlightShortcutGet,
   electronSpotlightShortcutSet,
 } from '../../../../shared/eventa'
+import { pushToTalkShortcut } from '../../../../shared/push-to-talk-shortcut'
 import { isSafeSpotlightAccelerator } from '../../../../shared/spotlight-shortcut'
+import { useControlsIslandStore } from '../../../stores/controls-island'
 
 const getShortcut = useElectronEventaInvoke(electronSpotlightShortcutGet)
 const setShortcut = useElectronEventaInvoke(electronSpotlightShortcutSet)
 const { trackSettingsChanged } = useAnalytics()
 const { t } = useI18n()
 const tt = (key: string) => t(`tamagotchi.settings.pages.system.window-shortcuts.${key}`)
+const { pushToTalkShortcutEnabled } = storeToRefs(useControlsIslandStore())
+const { state: isWindows } = useAsyncState(useElectronEventaInvoke(electron.app.isWindows), false)
+const pushToTalkShortcutLabel = formatAccelerator(pushToTalkShortcut.accelerator).replaceAll('+', ' + ')
 
 const accelerator = shallowRef<ShortcutAccelerator>()
 const recording = shallowRef(false)
@@ -148,6 +156,17 @@ onMounted(async () => {
         @click="saveShortcut(null)"
       />
     </div>
+  </section>
+
+  <section
+    v-if="isWindows"
+    :class="['mt-4 rounded-lg bg-neutral-50 p-4 dark:bg-neutral-800']"
+  >
+    <FieldCheckbox
+      v-model="pushToTalkShortcutEnabled"
+      :label="tt('push-to-talk.title')"
+      :description="t('tamagotchi.settings.pages.system.window-shortcuts.push-to-talk.description', { shortcut: pushToTalkShortcutLabel })"
+    />
   </section>
 </template>
 

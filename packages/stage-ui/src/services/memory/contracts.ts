@@ -24,6 +24,8 @@ export interface MemorySnapshot {
   state: 'disabled' | 'connecting' | 'syncing' | 'ready' | 'degraded' | 'blocked'
   reason: string | null
   connected: boolean
+  /** The desktop owner is waiting for the local server and a fresh checkpoint. */
+  recovering?: boolean
   configured: boolean
   tokenRequired: boolean
   identity: { user_id: string, client_id: string, store_generation: string } | null

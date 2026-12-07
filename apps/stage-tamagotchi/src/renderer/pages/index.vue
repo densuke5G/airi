@@ -2,6 +2,8 @@
 import type { CaptionChannelEvent, HearingInputChannelEvent } from '@proj-airi/stage-shared'
 import type { ModelSettingsRuntimeSnapshot } from '@proj-airi/stage-ui/components/scenarios/settings/model-settings/runtime'
 
+import type { PushToTalkSource } from '../utils/push-to-talk'
+
 import { errorMessageFrom, tryCatch } from '@moeru/std'
 import { electron } from '@proj-airi/electron-eventa'
 import {
@@ -42,6 +44,7 @@ import ResourceStatusIsland from '../components/stage-islands/resource-status-is
 
 import { electronAppIsWayland, electronOpenOnboarding } from '../../shared/eventa'
 import { useModelSettingsRuntimeOwner } from '../composables/model-settings-runtime-owner'
+import { usePushToTalkDesktop } from '../composables/use-push-to-talk-desktop'
 import { useScreenAmbientLight } from '../composables/use-screen-ambient-light'
 import { stageOpaqueAttribute } from '../composables/use-stage-painted-mask'
 import { useControlsIslandStore } from '../stores/controls-island'
@@ -114,7 +117,7 @@ const { alwaysOnTop, stageModelRenderer, stageModelSelectedUrl } = storeToRefs(s
 const modelStore = useModelStore()
 const expressionStore = useExpressionStore()
 const { sceneMutationLocked, scenePhase } = storeToRefs(modelStore)
-const { stagePaused } = storeToRefs(useStageWindowLifecycleStore())
+const { stagePaused, windowLifecycle } = storeToRefs(useStageWindowLifecycleStore())
 const { fadeOnHoverEnabled } = storeToRefs(useControlsIslandStore())
 const modelSettingsRuntimeOwnerInstanceId = `tamagotchi-main-stage:${Math.random().toString(36).slice(2, 10)}`
 const shouldUseThreeTransparencyHitTest = computed(() => shouldSampleStageTransparency({
@@ -397,15 +400,30 @@ const pushToTalkState = pushToTalk.state
 const pushToTalkActive = computed(() => pushToTalkState.value !== 'idle')
 const shouldUseStreamInput = computed(() => supportsStreamInput.value && !!stream.value && !streamingTranscriptionUnavailable.value && !pushToTalkActive.value)
 
-function startPushToTalk() {
-  void pushToTalk.start().catch(error => reportVoiceInputFailure('start push-to-talk', error))
+function startPushToTalk(source?: PushToTalkSource) {
+  if (stagePaused.value || !windowLifecycle.value.visible)
+    return
+  void pushToTalk.start(source).catch(error => reportVoiceInputFailure('start push-to-talk', error))
 }
-function finishPushToTalk() {
-  void pushToTalk.finish().catch(error => reportVoiceInputFailure('recognize push-to-talk', error))
+function finishPushToTalk(source?: PushToTalkSource) {
+  void pushToTalk.finish(source).catch(error => reportVoiceInputFailure('recognize push-to-talk', error))
 }
-function cancelPushToTalk() {
-  void pushToTalk.cancel().catch(error => reportVoiceInputFailure('cancel push-to-talk', error))
+function cancelPushToTalk(source?: PushToTalkSource) {
+  void pushToTalk.cancel(source).catch(error => reportVoiceInputFailure('cancel push-to-talk', error))
 }
+
+usePushToTalkDesktop({
+  state: () => pushToTalkState.value,
+  start: () => startPushToTalk('shortcut'),
+  finish: () => finishPushToTalk('shortcut'),
+  cancel: cancelPushToTalk,
+})
+
+watch(() => stagePaused.value || !windowLifecycle.value.visible, (unavailable) => {
+  if (unavailable)
+    cancelPushToTalk()
+})
+
 const voiceTranscriptBuffer = createTranscriptBuffer({
   flushDelayMs: 1200,
   maxBufferedTextLength: 90,
@@ -927,10 +945,10 @@ watch(stream, async (currentStream, previousStream) => {
   if (!enabled.value || !currentStream || voiceInputInteractionLifecycle.isStarting() || voiceInputInteractionLifecycle.isStopping() || isVoiceInputSuppressed())
     return
 
-  // NOTICE: The controls-island mic toggle and device changes can replace the underlying MediaStream
-  // without reloading the page. When that happens, VAD may successfully restart against the new stream,
-  // but any existing transcription transport is still bound to the old one. Always allow the page to
-  // restart voice input for a newly available stream unless another lifecycle operation is underway.
+  // NOTICE:
+  // Mic toggles and device changes replace MediaStream without reloading the page.
+  // Root cause: VAD restarts on the new stream while the existing transcription transport stays bound to the old one.
+  // Removal condition: delete once transcription transport rebinds automatically.
   try {
     await voiceInputInteractionLifecycle.stop()
     await voiceInputInteractionLifecycle.start()
@@ -996,6 +1014,7 @@ const cursorPosition = computed(() => ({
           flex-1
           :cursor-position="cursorPosition"
           :paused="stagePaused"
+          :zeno-notice-avoid-side="controlsIslandRef?.dockedSide ?? 'right'"
         />
         <HoloCoupon />
         <ControlsIslandRoot :frozen="controlsIslandInteractionActive">
@@ -1006,7 +1025,7 @@ const cursorPosition = computed(() => ({
             :[stageOpaqueAttribute]="true"
             @push-to-talk-start="startPushToTalk"
             @push-to-talk-finish="finishPushToTalk"
-            @push-to-talk-cancel="cancelPushToTalk"
+            @push-to-talk-cancel="cancelPushToTalk('button')"
             @interaction-change="controlsIslandInteractionActive = $event"
           />
         </ControlsIslandRoot>

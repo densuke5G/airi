@@ -165,6 +165,52 @@ export function getOptionalMemoryConnection(): MemoryConnection | undefined {
   return connection
 }
 
+/** Wait for enabled memory to finish startup or synchronization before the per-turn preparation deadline starts. */
+export async function waitForMemoryReady(value: MemoryConnection, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  const ready = Promise.withResolvers<void>()
+  let settled = false
+  let receivedSnapshot = false
+  let unsubscribe: (() => void) | undefined
+  const finish = (error?: unknown) => {
+    if (settled)
+      return
+    settled = true
+    if (error)
+      ready.reject(error)
+    else
+      ready.resolve()
+  }
+  const inspect = (snapshot: MemorySnapshot) => {
+    const waiting = ['sync_required', 'forget_pending', 'deadline_exceeded', 'not_ready', 'unknown']
+    if (!snapshot.profile.enabled || (snapshot.connected && !waiting.includes(snapshot.reason ?? '')))
+      finish()
+    else if (snapshot.reason && !waiting.includes(snapshot.reason))
+      finish(new Error(`memory.${snapshot.reason}`))
+  }
+  const abort = () => finish(signal.reason)
+  const timer = setTimeout(() => finish(new Error('memory.sync_required')), 30000)
+  try {
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted)
+      abort()
+    unsubscribe = value.subscribe((snapshot) => {
+      receivedSnapshot = true
+      inspect(snapshot)
+    })
+    void value.command({ kind: 'snapshot' }).then((snapshot) => {
+      if (!receivedSnapshot)
+        inspect(snapshot)
+    }).catch(finish)
+    await ready.promise
+  }
+  finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+    unsubscribe?.()
+  }
+}
+
 /** Keep token arguments outside Pinia actions and their development tracing hooks. */
 export function connectMemoryToken(token: string): Promise<MemorySnapshot> {
   return getMemoryConnection().command({ kind: 'connect', token })

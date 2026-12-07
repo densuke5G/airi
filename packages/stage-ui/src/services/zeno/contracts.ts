@@ -8,6 +8,8 @@ export interface ZenoSnapshot {
   error: string | null
   mute: MeetingMute | null
   notifications: NotificationView[]
+  /** The server clock offset lets chat resolve dates in Zeno's zone at the time of each turn. */
+  planningClock?: { timeZone: string, offsetMs: number }
 }
 
 /** The active Stage reports input activity independently of assistant playback. */

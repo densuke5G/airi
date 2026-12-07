@@ -23,6 +23,10 @@ pages:
       spotlight:
         title: Spotlight ショートカット
         description: ショートカットをクリックしてから新しいショートカットを押します。Esc でキャンセルします。
+      push-to-talk:
+        title: プッシュ・トゥ・トークのショートカット
+        description: AIRIのステージを開いていれば、別のアプリを操作中でも {shortcut} を押している間だけ話せます。キーを離すと送信します。
+        failed: プッシュ・トゥ・トークのショートカットを有効にできませんでした。
       actions:
         recording: キーを押してください
         reset: リセット

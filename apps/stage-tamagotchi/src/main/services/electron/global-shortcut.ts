@@ -2,6 +2,7 @@ import type { createContext } from '@moeru/eventa/adapters/electron/main'
 import type { ShortcutBinding, ShortcutRegistrationResult } from '@proj-airi/stage-shared/global-shortcut'
 import type { BrowserWindow } from 'electron'
 
+import type { ElectronShortcutTriggerPhase } from '../../../shared/eventa'
 import type { UiohookDriver } from './global-shortcut-uiohook'
 
 import { useLogg } from '@guiiai/logg'
@@ -33,6 +34,7 @@ export interface RegisterMainShortcutParams {
 export interface GlobalShortcutService {
   registerWindow: (params: RegisterWindowParams) => void
   registerMainShortcut: (params: RegisterMainShortcutParams) => ShortcutRegistrationResult
+  registerHeldShortcut: (binding: ShortcutBinding, onTriggered: (phase: ElectronShortcutTriggerPhase) => void) => Promise<ShortcutRegistrationResult & { release?: () => void }>
   dispose: () => void
 }
 
@@ -40,6 +42,7 @@ type ActiveBinding
   = | { binding: ShortcutBinding, owner: 'renderer', driver: 'electron', electronAccelerator: string }
     | { binding: ShortcutBinding, owner: 'main', driver: 'electron', electronAccelerator: string, onTriggered: () => void }
     | { binding: ShortcutBinding, owner: 'renderer', driver: 'uiohook' }
+    | { binding: ShortcutBinding, owner: 'main', driver: 'uiohook', onTriggered: (phase: ElectronShortcutTriggerPhase) => void }
 
 export function setupGlobalShortcutService(): GlobalShortcutService {
   const log = useLogg('global-shortcut').useGlobalConfig()
@@ -47,7 +50,12 @@ export function setupGlobalShortcutService(): GlobalShortcutService {
   const contexts = new Set<EventaContext>()
   const active = new Map<string, ActiveBinding>()
 
-  function broadcastTriggered(id: string, phase: 'down' | 'up') {
+  function broadcastTriggered(id: string, phase: ElectronShortcutTriggerPhase) {
+    const entry = active.get(id)
+    if (entry?.owner === 'main' && entry.driver === 'uiohook') {
+      entry.onTriggered(phase)
+      return
+    }
     for (const context of contexts) {
       try {
         context.emit(electronShortcutTriggered, { id, phase })
@@ -77,7 +85,7 @@ export function setupGlobalShortcutService(): GlobalShortcutService {
     return { id: binding.id, ok: true }
   }
 
-  async function tryRegisterUiohook(binding: ShortcutBinding): Promise<ShortcutRegistrationResult> {
+  async function tryRegisterUiohook(binding: ShortcutBinding, onTriggered?: (phase: ElectronShortcutTriggerPhase) => void): Promise<ShortcutRegistrationResult> {
     if (!uiohookDriver) {
       // NOTICE:
       // uiohook-napi@1.5.5 ships an x86-64 binary in its Linux ARM64 prebuild.
@@ -86,7 +94,7 @@ export function setupGlobalShortcutService(): GlobalShortcutService {
       // Remove this workaround when that prebuild contains an ARM64 binary.
       try {
         const { createUiohookDriver } = await import('./global-shortcut-uiohook')
-        uiohookDriver = createUiohookDriver({ broadcastTriggered, logger: log })
+        uiohookDriver ??= createUiohookDriver({ broadcastTriggered, logger: log })
       }
       catch (error) {
         log.withError(error).warn('uiohook driver is unavailable on this system')
@@ -94,17 +102,54 @@ export function setupGlobalShortcutService(): GlobalShortcutService {
       }
     }
 
+    const conflict = registrationConflict(binding)
+    if (conflict)
+      return { id: binding.id, ok: false, reason: conflict }
+
     const result = uiohookDriver.tryRegister(binding)
-    if (result.ok)
-      active.set(binding.id, { binding, owner: 'renderer', driver: 'uiohook' })
+    if (result.ok) {
+      active.set(binding.id, onTriggered
+        ? { binding, owner: 'main', driver: 'uiohook', onTriggered }
+        : { binding, owner: 'renderer', driver: 'uiohook' })
+    }
     return result
+  }
+
+  function registrationConflict(binding: ShortcutBinding, allowRebind = false) {
+    const accelerator = formatElectronAccelerator(binding.accelerator)
+    for (const entry of active.values()) {
+      if (entry.binding.id === binding.id) {
+        if (!allowRebind)
+          return ShortcutFailureReasons.DuplicateId
+      }
+      else if (formatElectronAccelerator(entry.binding.accelerator) === accelerator) {
+        return ShortcutFailureReasons.Conflict
+      }
+    }
+  }
+
+  async function registerHeldShortcut(binding: ShortcutBinding, onTriggered: (phase: ElectronShortcutTriggerPhase) => void) {
+    const result = await tryRegisterUiohook({ ...binding, receiveKeyUps: true }, onTriggered)
+    if (!result.ok)
+      return result
+    const entry = active.get(binding.id)
+    return {
+      ...result,
+      release() {
+        if (entry && active.get(binding.id) === entry)
+          releaseEntry(binding.id, entry)
+      },
+    }
   }
 
   // Main-owned shortcuts stay live without a renderer context.
   function registerMainShortcut({ binding, onTriggered }: RegisterMainShortcutParams): ShortcutRegistrationResult {
     const existing = active.get(binding.id)
-    if (existing && existing.owner !== 'main')
+    if (existing && (existing.owner !== 'main' || existing.driver !== 'electron'))
       return { id: binding.id, ok: false, reason: ShortcutFailureReasons.DuplicateId }
+    const conflict = registrationConflict(binding, true)
+    if (conflict)
+      return { id: binding.id, ok: false, reason: conflict }
 
     const electronAccelerator = formatElectronAccelerator(binding.accelerator)
     const nextEntry: ActiveBinding = { binding, owner: 'main', driver: 'electron', electronAccelerator, onTriggered }
@@ -147,9 +192,9 @@ export function setupGlobalShortcutService(): GlobalShortcutService {
   }
 
   function tryRegister(binding: ShortcutBinding): ShortcutRegistrationResult | Promise<ShortcutRegistrationResult> {
-    if (active.has(binding.id)) {
-      return { id: binding.id, ok: false, reason: ShortcutFailureReasons.DuplicateId }
-    }
+    const conflict = registrationConflict(binding)
+    if (conflict)
+      return { id: binding.id, ok: false, reason: conflict }
 
     return binding.receiveKeyUps
       ? tryRegisterUiohook(binding)
@@ -209,5 +254,5 @@ export function setupGlobalShortcutService(): GlobalShortcutService {
 
   onAppBeforeQuit(() => dispose())
 
-  return { registerWindow, registerMainShortcut, dispose }
+  return { registerWindow, registerMainShortcut, registerHeldShortcut, dispose }
 }

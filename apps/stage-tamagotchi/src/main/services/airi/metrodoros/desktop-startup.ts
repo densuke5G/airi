@@ -59,5 +59,35 @@ export async function runDesktopStartup(options: DesktopStartupOptions, ports: D
     clientId: credential.clientId,
     storeGeneration: credential.storeGeneration,
   }
-  await ports.connect(credential, identity, current)
+  for (let attempt = 0; attempt < 3 && current(); attempt++) {
+    try {
+      await ports.connect(credential, identity, current)
+      return
+    }
+    catch (error) {
+      if (!current())
+        return
+      const retryable = error instanceof Error && [
+        'memory.sync_required',
+        'memory.forget_pending',
+        'memory.deadline_exceeded',
+        'memory.not_ready',
+        'memory.unknown',
+      ].includes(error.message)
+      if (!retryable || attempt === 2)
+        throw error
+      await new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout>
+        const finish = () => {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', finish)
+          resolve()
+        }
+        timer = setTimeout(finish, 1000 * (attempt + 1))
+        signal?.addEventListener('abort', finish, { once: true })
+        if (!current())
+          finish()
+      })
+    }
+  }
 }
