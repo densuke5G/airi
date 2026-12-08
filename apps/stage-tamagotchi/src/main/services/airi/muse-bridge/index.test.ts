@@ -4,20 +4,27 @@ import type {
   MuseBridgeSnapshot,
   MuseSpeakDelivery,
   MuseSpeakResult,
+  MuseWindowShareState,
+  MuseWindowSourceSummary,
 } from '@proj-airi/stage-ui/services/muse/contracts'
 import type { Lifecycle } from 'injeca'
 
+import { Buffer } from 'node:buffer'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   museBridgeCommand,
+  museBridgeGetWindowShare,
+  museBridgeListWindows,
   museBridgeRegisterHost,
+  museBridgeSetWindowShare,
   museBridgeSnapshot,
   museBridgeSpeak,
   museBridgeStop,
   museBridgeSyncTurn,
+  museBridgeWindowShareState,
 } from '../../../../shared/eventa/muse-bridge'
 import { setupMuseBridgeService } from './index'
 
@@ -34,7 +41,61 @@ const VALID_DELIVERY_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const SECOND_DELIVERY_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const EXPIRED_DELIVERY_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
+/**
+ * Replaces every disk write API of `node:fs` and `node:fs/promises` with a recorder.
+ * The window share code must keep the image in memory, so these recorders must stay empty.
+ */
+const diskWrites = vi.hoisted(() => {
+  const calls: string[] = []
+  const writeNames = [
+    'writeFile',
+    'writeFileSync',
+    'appendFile',
+    'appendFileSync',
+    'createWriteStream',
+    'mkdir',
+    'mkdirSync',
+    'mkdtemp',
+    'mkdtempSync',
+    'rename',
+    'renameSync',
+    'copyFile',
+    'copyFileSync',
+    'open',
+    'openSync',
+    'writeSync',
+    'truncate',
+    'truncateSync',
+  ]
+
+  function record<T extends Record<string, unknown>>(actual: T): T {
+    const patched: Record<string, unknown> = { ...actual }
+    for (const name of writeNames) {
+      if (name in patched) {
+        patched[name] = () => {
+          calls.push(name)
+          return undefined
+        }
+      }
+    }
+    return patched as T
+  }
+
+  return { calls, record }
+})
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs') & { default: Record<string, unknown> }>()
+  return { ...diskWrites.record({ ...actual }), default: diskWrites.record({ ...actual.default }) }
+})
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises') & { default: Record<string, unknown> }>()
+  return { ...diskWrites.record({ ...actual }), default: diskWrites.record({ ...actual.default }) }
+})
+
 const boundary = vi.hoisted(() => ({
+  getSources: vi.fn<(options: unknown) => Promise<unknown[]>>(async () => []),
   handlers: new Map<unknown, (input: unknown) => Promise<unknown>>(),
   emitted: [] as Array<{ event: unknown, body: unknown }>,
   records: new Map<string, unknown>(),
@@ -65,6 +126,9 @@ vi.mock('electron', async () => {
         boundary.windows.set(win.id, win)
         return [win]
       },
+    },
+    desktopCapturer: {
+      getSources: (options: unknown) => boundary.getSources(options),
     },
     ipcMain: new EventEmitter(),
   }
@@ -116,6 +180,8 @@ afterEach(async () => {
   boundary.emitted.length = 0
   boundary.records.clear()
   boundary.windows.clear()
+  boundary.getSources.mockReset().mockResolvedValue([])
+  diskWrites.calls.length = 0
   boundary.authListener = undefined
   boundary.speak.mockReset().mockResolvedValue({ outcome: 'spoken' })
   boundary.stop.mockReset().mockResolvedValue(true)
@@ -405,7 +471,6 @@ describe('setupMuseBridgeService', () => {
       kind: 'set-speech-state',
       speechState: 'idle',
       activeCharacterId: 'card-airi-1',
-      sharedWindowTitle: null,
     })
     await runCommand({ kind: 'set-meeting-mute', enabled: true })
     expect(boundary.stop).toHaveBeenCalledTimes(1)
@@ -788,5 +853,480 @@ describe('setupMuseBridgeService', () => {
     })
     expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('secret-ack-token')
     expect(cancelSpies.some(entry => entry.url.includes(`/deliveries/${SECOND_DELIVERY_ID}/ack`) && entry.spy.mock.calls.length === 1)).toBe(true)
+  })
+})
+
+const CAPTURE_REQUEST_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const SECOND_CAPTURE_REQUEST_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+const MAX_FRAME_BYTES = 307_200
+const TARGET_FRAME_BYTES = 256_000
+const ENDPOINT = 'https://muse.example.com'
+
+interface FakeImageOptions {
+  width: number
+  /** Decides the JPEG size so a test can force the encoder to shrink or give up. */
+  jpegBytes: (width: number, quality: number) => number
+  empty?: boolean
+}
+
+function createFakeImage(options: FakeImageOptions) {
+  return {
+    isEmpty: () => options.empty ?? false,
+    getSize: () => ({ width: options.width, height: Math.round(options.width * 9 / 16) }),
+    resize: (resize: { width: number }) => createFakeImage({ ...options, width: resize.width }),
+    toJPEG: (quality: number) => Buffer.alloc(options.jpegBytes(options.width, quality), 0xFF),
+  }
+}
+
+function createFakeSource(id: string, name: string, image: ReturnType<typeof createFakeImage> = createFakeImage({ width: 1280, jpegBytes: () => 50_000 })) {
+  return { id, name, thumbnail: image, display_id: '', appIcon: null }
+}
+
+/** Pushes SSE events into an open bridge stream after the test has set up the share state. */
+function createLiveSse() {
+  const encoder = new TextEncoder()
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+  const stream = new ReadableStream<Uint8Array>({
+    start(started) {
+      controller = started
+    },
+  })
+  return {
+    stream,
+    send: (event: string, data: string) => controller?.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`)),
+  }
+}
+
+function createBridgeFetch() {
+  const calls: RecordedFetchCall[] = []
+  // Every reconnect opens a new stream, so events always go to the latest one.
+  let liveSse: ReturnType<typeof createLiveSse> | undefined
+  const fetchMock: typeof globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    const bodyText = typeof init?.body === 'string' ? init.body : undefined
+    calls.push({
+      url,
+      method: init?.method ?? 'GET',
+      headers: normalizeHeaders(init?.headers),
+      body: bodyText ? JSON.parse(bodyText) : undefined,
+    })
+    if (url.endsWith('/v1/bridge/stream')) {
+      liveSse = createLiveSse()
+      return new Response(liveSse.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    return new Response('{}', { status: 200 })
+  }
+  return {
+    sse: {
+      send: (event: string, data: string) => liveSse?.send(event, data),
+    },
+    fetchMock,
+    frames: () => calls.filter(call => call.url.endsWith('/v1/bridge/window-frame')),
+    hostStates: () => calls.filter(call => call.url.endsWith('/v1/bridge/host-state')),
+    sharedTitles: () => calls
+      .filter(call => call.url.endsWith('/v1/bridge/host-state'))
+      .map(call => (call.body as { shared_window_title: string | null }).shared_window_title),
+  }
+}
+
+async function invokeWindowHandler<T>(event: unknown, input?: unknown): Promise<T> {
+  const handler = boundary.handlers.get(event)
+  if (!handler)
+    throw new Error('Missing window share handler')
+  return await handler(input) as T
+}
+
+const listWindows = () => invokeWindowHandler<MuseWindowSourceSummary[]>(museBridgeListWindows)
+const getWindowShare = () => invokeWindowHandler<MuseWindowShareState>(museBridgeGetWindowShare)
+const setWindowShare = (input: unknown) => invokeWindowHandler<MuseWindowShareState>(museBridgeSetWindowShare, input)
+
+function pushedWindowShareStates(): unknown[] {
+  return boundary.emitted.filter(entry => entry.event === museBridgeWindowShareState).map(entry => entry.body)
+}
+
+async function connectBridge(bridge: ReturnType<typeof createBridgeFetch>) {
+  await setup(bridge.fetchMock)
+  await registerHostWindow()
+  await runCommand({ kind: 'connect', endpoint: ENDPOINT, token: 'window-share-token' })
+  await vi.waitFor(() => expect(bridge.hostStates().length).toBeGreaterThanOrEqual(1))
+}
+
+describe('setupMuseBridgeService window share', () => {
+  it('lists only named window sources, drops screens, and skips thumbnails', async () => {
+    boundary.getSources.mockResolvedValue([
+      createFakeSource('screen:0:0', 'Entire screen'),
+      createFakeSource('window:11:0', 'Notepad'),
+      createFakeSource('window:12:0', '   '),
+      createFakeSource('window:13:0', 'Calculator'),
+    ])
+    await setup(createBridgeFetch().fetchMock)
+
+    await expect(listWindows()).resolves.toEqual([
+      { sourceId: 'window:11:0', name: 'Notepad' },
+      { sourceId: 'window:13:0', name: 'Calculator' },
+    ])
+    expect(boundary.getSources).toHaveBeenCalledWith({
+      types: ['window'],
+      thumbnailSize: { width: 0, height: 0 },
+      fetchWindowIcons: false,
+    })
+  })
+
+  it('starts off, rejects screen and malformed requests, and keeps state and host-state unchanged', async () => {
+    boundary.getSources.mockResolvedValue([
+      createFakeSource('screen:0:0', 'Entire screen'),
+      createFakeSource('window:11:0', 'Notepad'),
+    ])
+    const bridge = createBridgeFetch()
+    await connectBridge(bridge)
+    await expect(getWindowShare()).resolves.toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    const hostStateCount = bridge.hostStates().length
+
+    for (const input of [
+      { enabled: true, sourceId: 'screen:0:0' },
+      { enabled: true, sourceId: 'screen:1:0' },
+      { enabled: true, sourceId: 'desktop' },
+      { enabled: true },
+      { enabled: true, sourceId: 'window:11:0', windowTitle: 'Spoofed title' },
+      { enabled: false, sourceId: 'window:11:0' },
+      { enabled: 'yes', sourceId: 'window:11:0' },
+      null,
+    ]) {
+      await expect(setWindowShare(input)).rejects.toThrow('muse_bridge.command_invalid')
+    }
+    await expect(setWindowShare({ enabled: true, sourceId: 'window:99:0' })).rejects.toThrow('muse_bridge.window_not_found')
+
+    await flushMicrotasks()
+    await expect(getWindowShare()).resolves.toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    expect(bridge.hostStates()).toHaveLength(hostStateCount)
+    expect(pushedWindowShareStates()).toEqual([])
+    expect(boundary.getSources).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes the window title from Electron and reports each state change to Metrodoros and the renderer', async () => {
+    boundary.getSources.mockResolvedValue([
+      createFakeSource('window:11:0', 'Notepad'),
+      createFakeSource('window:13:0', 'Calculator'),
+      createFakeSource('window:14:0', 'x'.repeat(600)),
+    ])
+    const bridge = createBridgeFetch()
+    await connectBridge(bridge)
+
+    await expect(setWindowShare({ enabled: true, sourceId: 'window:11:0' })).resolves.toEqual({
+      enabled: true,
+      sourceId: 'window:11:0',
+      windowTitle: 'Notepad',
+    })
+    await expect(setWindowShare({ enabled: true, sourceId: 'window:11:0' })).resolves.toMatchObject({ windowTitle: 'Notepad' })
+    await setWindowShare({ enabled: true, sourceId: 'window:13:0' })
+    await setWindowShare({ enabled: true, sourceId: 'window:14:0' })
+    await setWindowShare({ enabled: false })
+    await setWindowShare({ enabled: false })
+
+    await vi.waitFor(() => {
+      expect(bridge.sharedTitles()).toEqual([null, 'Notepad', 'Calculator', 'x'.repeat(500), null])
+    })
+    expect(pushedWindowShareStates()).toEqual([
+      { enabled: true, sourceId: 'window:11:0', windowTitle: 'Notepad' },
+      { enabled: true, sourceId: 'window:13:0', windowTitle: 'Calculator' },
+      { enabled: true, sourceId: 'window:14:0', windowTitle: 'x'.repeat(500) },
+      { enabled: false, sourceId: null, windowTitle: null },
+    ])
+  })
+
+  it('keeps the share state while disconnected and reports it after every reconnect', async () => {
+    boundary.getSources.mockResolvedValue([createFakeSource('window:11:0', 'Notepad')])
+    const bridge = createBridgeFetch()
+    await setup(bridge.fetchMock)
+    await registerHostWindow()
+
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+    await flushMicrotasks()
+    expect(bridge.hostStates()).toHaveLength(0)
+
+    await runCommand({ kind: 'connect', endpoint: ENDPOINT, token: 'window-share-token' })
+    await vi.waitFor(() => expect(bridge.sharedTitles()).toEqual(['Notepad']))
+
+    await runCommand({ kind: 'disconnect' })
+    await expect(getWindowShare()).resolves.toMatchObject({ enabled: true, windowTitle: 'Notepad' })
+    await runCommand({ kind: 'connect', endpoint: ENDPOINT, token: 'window-share-token' })
+    await vi.waitFor(() => expect(bridge.sharedTitles()).toEqual(['Notepad', 'Notepad']))
+  })
+
+  it('answers capture_window_request with shared:false and never calls getSources while sharing is off', async () => {
+    const bridge = createBridgeFetch()
+    await connectBridge(bridge)
+
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+
+    expect(bridge.frames()[0].body).toEqual({ request_id: CAPTURE_REQUEST_ID, shared: false })
+    expect(boundary.getSources).not.toHaveBeenCalled()
+    expect(bridge.frames()[0].headers.authorization).toBe('Bearer window-share-token')
+  })
+
+  it('ignores invalid JSON, invalid request ids, and replayed requests', async () => {
+    const bridge = createBridgeFetch()
+    await connectBridge(bridge)
+
+    bridge.sse.send('capture_window_request', '{broken-json')
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: '1' }))
+    bridge.sse.send('capture_window_request', JSON.stringify({}))
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID.toUpperCase() }))
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: SECOND_CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(2))
+
+    expect(bridge.frames().map(call => (call.body as { request_id: string }).request_id)).toEqual([
+      CAPTURE_REQUEST_ID,
+      SECOND_CAPTURE_REQUEST_ID,
+    ])
+  })
+
+  it('shrinks a huge thumbnail into one JPEG frame below the Metrodoros limit without touching the disk', async () => {
+    const hugeImage = createFakeImage({ width: 1280, jpegBytes: (width, quality) => width * quality * 5 })
+    boundary.getSources.mockResolvedValue([
+      createFakeSource('screen:0:0', 'Entire screen'),
+      createFakeSource('window:11:0', 'Notepad', hugeImage),
+    ])
+    const bridge = createBridgeFetch()
+    await connectBridge(bridge)
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+    boundary.getSources.mockClear()
+
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+
+    const frame = bridge.frames()[0].body as Record<string, unknown>
+    expect(Object.keys(frame).sort()).toEqual(['data_base64', 'mime_type', 'request_id', 'shared', 'window_title'])
+    expect(frame.request_id).toBe(CAPTURE_REQUEST_ID)
+    expect(frame.shared).toBe(true)
+    expect(['image/webp', 'image/jpeg']).toContain(frame.mime_type)
+    expect(frame.window_title).toBe('Notepad')
+    const decodedBytes = Buffer.from(frame.data_base64 as string, 'base64').byteLength
+    expect(decodedBytes).toBeGreaterThan(0)
+    expect(decodedBytes).toBeLessThanOrEqual(TARGET_FRAME_BYTES)
+    expect(decodedBytes).toBeLessThan(MAX_FRAME_BYTES)
+    expect(boundary.getSources).toHaveBeenCalledTimes(1)
+    expect(boundary.getSources).toHaveBeenCalledWith({
+      types: ['window'],
+      thumbnailSize: { width: 1280, height: 1280 },
+      fetchWindowIcons: false,
+    })
+    expect(diskWrites.calls).toEqual([])
+    await expect(getWindowShare()).resolves.toMatchObject({ enabled: true, sourceId: 'window:11:0' })
+  })
+
+  it('sends the smallest frame when no encoding reaches the target but one stays below the hard limit', async () => {
+    boundary.getSources.mockResolvedValue([
+      createFakeSource('window:11:0', 'Notepad', createFakeImage({ width: 1280, jpegBytes: () => 300_000 })),
+    ])
+    const bridge = createBridgeFetch()
+    await connectBridge(bridge)
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+
+    const frame = bridge.frames()[0].body as { shared: boolean, data_base64: string }
+    expect(frame.shared).toBe(true)
+    expect(Buffer.from(frame.data_base64, 'base64').byteLength).toBe(300_000)
+  })
+
+  it('refuses to send a frame that stays at or above the hard limit and keeps sharing on', async () => {
+    boundary.getSources.mockResolvedValue([
+      createFakeSource('window:11:0', 'Notepad', createFakeImage({ width: 1280, jpegBytes: () => MAX_FRAME_BYTES })),
+    ])
+    const bridge = createBridgeFetch()
+    await connectBridge(bridge)
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+
+    expect(bridge.frames()[0].body).toEqual({ request_id: CAPTURE_REQUEST_ID, shared: false, reason: 'frame_too_large' })
+    await expect(getWindowShare()).resolves.toMatchObject({ enabled: true, sourceId: 'window:11:0' })
+  })
+
+  it.each([
+    ['the window is gone', () => []],
+    ['the thumbnail is empty', () => [createFakeSource('window:11:0', 'Notepad', createFakeImage({ width: 0, jpegBytes: () => 0, empty: true }))]],
+    ['only a screen with the same name is left', () => [createFakeSource('screen:0:0', 'Notepad')]],
+  ])('resets sharing, pushes the state, and clears host-state when %s', async (_name, sourcesAfterClose) => {
+    const bridge = createBridgeFetch()
+    boundary.getSources.mockResolvedValue([createFakeSource('window:11:0', 'Notepad')])
+    await connectBridge(bridge)
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+    await vi.waitFor(() => expect(bridge.sharedTitles()).toEqual([null, 'Notepad']))
+    boundary.emitted.length = 0
+    boundary.getSources.mockResolvedValue(sourcesAfterClose())
+
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+
+    expect(bridge.frames()[0].body).toEqual({ request_id: CAPTURE_REQUEST_ID, shared: false })
+    await expect(getWindowShare()).resolves.toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    expect(pushedWindowShareStates()).toEqual([{ enabled: false, sourceId: null, windowTitle: null }])
+    await vi.waitFor(() => expect(bridge.sharedTitles()).toEqual([null, 'Notepad', null]))
+  })
+
+  it('answers shared:false when Electron fails, and keeps the share state', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const bridge = createBridgeFetch()
+    boundary.getSources.mockResolvedValue([createFakeSource('window:11:0', 'Notepad')])
+    await connectBridge(bridge)
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+    boundary.getSources.mockRejectedValue(new Error('capture exploded'))
+
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+
+    expect(bridge.frames()[0].body).toEqual({ request_id: CAPTURE_REQUEST_ID, shared: false, reason: 'capture_failed' })
+    expect(warnSpy).toHaveBeenCalledWith('[muse-bridge] failed to capture shared window', {
+      requestId: CAPTURE_REQUEST_ID,
+      message: 'capture exploded',
+    })
+    await expect(getWindowShare()).resolves.toMatchObject({ enabled: true })
+  })
+
+  it('sends no image when the user stops sharing while Electron captures', async () => {
+    const bridge = createBridgeFetch()
+    boundary.getSources.mockResolvedValue([createFakeSource('window:11:0', 'Notepad')])
+    await connectBridge(bridge)
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+
+    let releaseCapture: ((sources: unknown[]) => void) | undefined
+    boundary.getSources.mockImplementationOnce(async () => await new Promise<unknown[]>((resolve) => {
+      releaseCapture = resolve
+    }))
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(releaseCapture).toBeTypeOf('function'))
+
+    await setWindowShare({ enabled: false })
+    releaseCapture?.([createFakeSource('window:11:0', 'Notepad')])
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+
+    expect(bridge.frames()[0].body).toEqual({ request_id: CAPTURE_REQUEST_ID, shared: false })
+  })
+
+  it('keeps sharing off when a stop request overtakes a start request that is still listing windows', async () => {
+    const bridge = createBridgeFetch()
+    boundary.getSources.mockResolvedValue([createFakeSource('window:11:0', 'Notepad')])
+    await connectBridge(bridge)
+    const hostStateCount = bridge.hostStates().length
+
+    let releaseList: ((sources: unknown[]) => void) | undefined
+    boundary.getSources.mockImplementationOnce(async () => await new Promise<unknown[]>((resolve) => {
+      releaseList = resolve
+    }))
+    const pendingStart = setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+    await vi.waitFor(() => expect(releaseList).toBeTypeOf('function'))
+
+    await expect(setWindowShare({ enabled: false })).resolves.toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    releaseList?.([createFakeSource('window:11:0', 'Notepad')])
+
+    await expect(pendingStart).resolves.toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    await flushMicrotasks()
+    await expect(getWindowShare()).resolves.toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    expect(pushedWindowShareStates()).toEqual([])
+    expect(bridge.hostStates()).toHaveLength(hostStateCount)
+    expect(bridge.sharedTitles().at(-1)).toBeNull()
+
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+    expect(bridge.frames()[0].body).toEqual({ request_id: CAPTURE_REQUEST_ID, shared: false })
+  })
+
+  it('ends with the stop when it overtakes a start after sharing was already on', async () => {
+    const bridge = createBridgeFetch()
+    boundary.getSources.mockResolvedValue([
+      createFakeSource('window:11:0', 'Notepad'),
+      createFakeSource('window:13:0', 'Calculator'),
+    ])
+    await connectBridge(bridge)
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+
+    let releaseList: ((sources: unknown[]) => void) | undefined
+    boundary.getSources.mockImplementationOnce(async () => await new Promise<unknown[]>((resolve) => {
+      releaseList = resolve
+    }))
+    const pendingStart = setWindowShare({ enabled: true, sourceId: 'window:13:0' })
+    await vi.waitFor(() => expect(releaseList).toBeTypeOf('function'))
+    await setWindowShare({ enabled: false })
+    releaseList?.([createFakeSource('window:13:0', 'Calculator')])
+    await pendingStart
+
+    await expect(getWindowShare()).resolves.toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    expect(pushedWindowShareStates().at(-1)).toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    await vi.waitFor(() => expect(bridge.sharedTitles()).toEqual([null, 'Notepad', null]))
+  })
+
+  it('lets the newest start win when an older start finishes later', async () => {
+    const bridge = createBridgeFetch()
+    boundary.getSources.mockResolvedValue([
+      createFakeSource('window:11:0', 'Notepad'),
+      createFakeSource('window:13:0', 'Calculator'),
+    ])
+    await connectBridge(bridge)
+
+    const releases: Array<(sources: unknown[]) => void> = []
+    boundary.getSources.mockImplementation(async () => await new Promise<unknown[]>((resolve) => {
+      releases.push(resolve)
+    }))
+    const startA = setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+    await vi.waitFor(() => expect(releases).toHaveLength(1))
+    const startB = setWindowShare({ enabled: true, sourceId: 'window:13:0' })
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+
+    const sources = [createFakeSource('window:11:0', 'Notepad'), createFakeSource('window:13:0', 'Calculator')]
+    releases[1](sources)
+    await expect(startB).resolves.toEqual({ enabled: true, sourceId: 'window:13:0', windowTitle: 'Calculator' })
+    releases[0](sources)
+    await expect(startA).resolves.toEqual({ enabled: true, sourceId: 'window:13:0', windowTitle: 'Calculator' })
+
+    await expect(getWindowShare()).resolves.toEqual({ enabled: true, sourceId: 'window:13:0', windowTitle: 'Calculator' })
+    expect(pushedWindowShareStates()).toEqual([{ enabled: true, sourceId: 'window:13:0', windowTitle: 'Calculator' }])
+    await vi.waitFor(() => expect(bridge.sharedTitles()).toEqual([null, 'Calculator']))
+  })
+
+  it('sends no image when the user stops and picks the same window again while Electron captures', async () => {
+    const bridge = createBridgeFetch()
+    boundary.getSources.mockResolvedValue([createFakeSource('window:11:0', 'Notepad')])
+    await connectBridge(bridge)
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+
+    let releaseCapture: ((sources: unknown[]) => void) | undefined
+    boundary.getSources.mockImplementationOnce(async () => await new Promise<unknown[]>((resolve) => {
+      releaseCapture = resolve
+    }))
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID }))
+    await vi.waitFor(() => expect(releaseCapture).toBeTypeOf('function'))
+
+    await setWindowShare({ enabled: false })
+    await setWindowShare({ enabled: true, sourceId: 'window:11:0' })
+    releaseCapture?.([createFakeSource('window:11:0', 'Notepad')])
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+
+    expect(bridge.frames()[0].body).toEqual({ request_id: CAPTURE_REQUEST_ID, shared: false })
+    await expect(getWindowShare()).resolves.toMatchObject({ enabled: true, sourceId: 'window:11:0' })
+  })
+
+  it('does not let a capture event or a renderer command turn sharing on', async () => {
+    boundary.getSources.mockResolvedValue([createFakeSource('window:11:0', 'Notepad')])
+    const bridge = createBridgeFetch()
+    await connectBridge(bridge)
+
+    bridge.sse.send('capture_window_request', JSON.stringify({ request_id: CAPTURE_REQUEST_ID, enabled: true, source_id: 'window:11:0' }))
+    await vi.waitFor(() => expect(bridge.frames()).toHaveLength(1))
+    await expect(runCommand({
+      kind: 'set-speech-state',
+      speechState: 'idle',
+      sharedWindowTitle: 'Spoofed title',
+    })).rejects.toThrow('muse_bridge.command_invalid')
+
+    await expect(getWindowShare()).resolves.toEqual({ enabled: false, sourceId: null, windowTitle: null })
+    expect(bridge.frames()[0].body).toEqual({ request_id: CAPTURE_REQUEST_ID, shared: false })
+    expect(bridge.sharedTitles().every(title => title === null)).toBe(true)
   })
 })

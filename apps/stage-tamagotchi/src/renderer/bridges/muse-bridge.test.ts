@@ -1,21 +1,25 @@
 // @vitest-environment jsdom
 import type { EventContext } from '@moeru/eventa'
-import type { MuseSpeakDelivery } from '@proj-airi/stage-ui/services/muse/contracts'
+import type { MuseSpeakDelivery, MuseWindowShareState } from '@proj-airi/stage-ui/services/muse/contracts'
 
 import { createContext, defineInvoke, defineInvokeHandler } from '@moeru/eventa'
 import { getOptionalMuseBridgeConnection } from '@proj-airi/stage-ui/services/muse/connection'
-import { emptyMuseBridgeSnapshot } from '@proj-airi/stage-ui/services/muse/contracts'
+import { emptyMuseBridgeSnapshot, emptyMuseWindowShareState } from '@proj-airi/stage-ui/services/muse/contracts'
 import { useSpeechOutputControlStore } from '@proj-airi/stage-ui/stores/speech-output-control'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   museBridgeCommand,
+  museBridgeGetWindowShare,
+  museBridgeListWindows,
   museBridgeRegisterHost,
+  museBridgeSetWindowShare,
   museBridgeSnapshot,
   museBridgeSpeak,
   museBridgeStop,
   museBridgeSyncTurn,
+  museBridgeWindowShareState,
 } from '../../shared/eventa/muse-bridge'
 import { zenoAuthorize, zenoCommand, zenoSnapshot, zenoSpeak, zenoStop, zenoTool } from '../../shared/eventa/zeno'
 import { initializeMuseBridgeConnection } from './muse-bridge'
@@ -132,6 +136,40 @@ describe('renderer muse-bridge & zeno mute protection', () => {
       meetingMuted: false,
     })
     expect(control.meetingMuted).toBe(false)
+  })
+
+  it('routes window share list, get, set, and pushed state through the connection', async () => {
+    setActivePinia(createPinia())
+    const context = createContext<undefined, ElectronRendererEmitOptions>()
+    const setRequests: unknown[] = []
+    const sharedState: MuseWindowShareState = { enabled: true, sourceId: 'window:1:0', windowTitle: 'Notepad' }
+
+    defineInvokeHandler(context, museBridgeCommand, async () => ({ ...emptyMuseBridgeSnapshot() }))
+    defineInvokeHandler(context, museBridgeSyncTurn, async () => undefined)
+    defineInvokeHandler(context, museBridgeRegisterHost, async () => undefined)
+    defineInvokeHandler(context, museBridgeListWindows, async () => [{ sourceId: 'window:1:0', name: 'Notepad' }])
+    defineInvokeHandler(context, museBridgeGetWindowShare, async () => emptyMuseWindowShareState())
+    defineInvokeHandler(context, museBridgeSetWindowShare, async (input) => {
+      setRequests.push(input)
+      return input.enabled ? sharedState : emptyMuseWindowShareState()
+    })
+
+    cleanups.push(initializeMuseBridgeConnection(context))
+    const connection = getOptionalMuseBridgeConnection()!
+
+    await expect(connection.listWindows()).resolves.toEqual([{ sourceId: 'window:1:0', name: 'Notepad' }])
+    await expect(connection.getWindowShare()).resolves.toEqual(emptyMuseWindowShareState())
+    await expect(connection.setWindowShare({ enabled: true, sourceId: 'window:1:0' })).resolves.toEqual(sharedState)
+    await expect(connection.setWindowShare({ enabled: false })).resolves.toEqual(emptyMuseWindowShareState())
+    expect(setRequests).toEqual([{ enabled: true, sourceId: 'window:1:0' }, { enabled: false }])
+
+    const received: MuseWindowShareState[] = []
+    const unsubscribe = connection.subscribeWindowShare(state => received.push(state))
+    context.emit(museBridgeWindowShareState, sharedState)
+    context.emit(museBridgeWindowShareState, emptyMuseWindowShareState())
+    unsubscribe()
+    context.emit(museBridgeWindowShareState, sharedState)
+    expect(received).toEqual([sharedState, emptyMuseWindowShareState()])
   })
 
   it('does not let disconnected Zeno snapshots or null mute overwrite standalone AIRI meetingMuted', async () => {

@@ -32,6 +32,7 @@ import { useBroadcastChannel } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 
+import MuseWindowShare from '../scenarios/muse-window-share.vue'
 import ZenoNotice from '../scenarios/zeno-notice.vue'
 import StageRenderError from './stage-render-error.vue'
 
@@ -1773,6 +1774,7 @@ onUnmounted(() => {
         :model-id="stageModelSelected"
         @retry="retryStageRenderer"
       />
+      <MuseWindowShare mode="badge" />
       <ZenoNotice :avoid-side="zenoNoticeAvoidSide" />
     </div>
   </div>

@@ -31,6 +31,19 @@ speech-output:
   unmute: ミュートを解除
   meeting-mute: 会議中ミュートを有効化
   meeting-unmute: 会議中ミュートを解除
+muse-window-share:
+  button: 画面をMuseと共有
+  title: Museとウィンドウを共有
+  description: Museが見られるのは、あなたが選んだウィンドウだけです。Museが頼んだときだけ取得します。いつでも停止できます。
+  refresh: ウィンドウ一覧を更新
+  loading: ウィンドウを読み込み中…
+  empty: 共有できるウィンドウがありません。
+  load-failed: ウィンドウ一覧を読み込めませんでした。
+  retry: もう一度試す
+  start: このウィンドウを共有
+  stop: 共有を停止
+  share-failed: このウィンドウを共有できませんでした。一覧を更新して、もう一度選んでください。
+  badge: 'Muse共有中: {name}'
 operations:
   load-models: モデルの読み込み
   load-models-status:

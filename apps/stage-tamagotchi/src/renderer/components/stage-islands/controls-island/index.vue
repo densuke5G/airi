@@ -19,6 +19,7 @@ import ControlsIslandChatButton from './controls-island-chat-button.vue'
 import ControlsIslandFadeOnHover from './controls-island-fade-on-hover.vue'
 import ControlsIslandHearingConfig from './controls-island-hearing-config.vue'
 import ControlsIslandMeetingMute from './controls-island-meeting-mute.vue'
+import ControlsIslandMuseWindowShare from './controls-island-muse-window-share.vue'
 import ControlsIslandProfilePicker from './controls-island-profile-picker.vue'
 import ControlsIslandPushToTalk from './controls-island-push-to-talk.vue'
 import ControlsIslandSpeechMute from './controls-island-speech-mute.vue'
@@ -521,6 +522,13 @@ function resetMainWindowPosition() {
           <ControlsIslandMeetingMute
             :button-style="adjustStyleClasses.button"
             :icon-class="adjustStyleClasses.icon"
+          />
+
+          <ControlsIslandMuseWindowShare
+            :show="blockingOverlays.has('muse-window-share')"
+            :button-style="adjustStyleClasses.button"
+            :icon-class="adjustStyleClasses.icon"
+            @update:show="setOverlay('muse-window-share', $event)"
           />
 
           <ControlButtonTooltip side="inward">
