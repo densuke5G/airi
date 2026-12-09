@@ -1,0 +1,73 @@
+name: Claude weekly review
+
+# 週1回、develop ブランチのコードを Claude が読み、本当のバグや明確な問題だけを
+# 「claude-proposal」ラベル付きの提案 Issue として起票します。実装はしません。
+# 提案を実装してよい場合は、その Issue に「claude」ラベルを付けてください
+# （claude-issue-implement.yml が動きます）。
+#
+# 実行時刻: 毎週土曜23:00（日本時間）。GitHub の定期実行は混雑時に遅れることがあります。
+# Actions タブの「Run workflow」から手動でも実行できます。
+
+on:
+  schedule:
+    - cron: "0 14 * * 6"
+  workflow_dispatch:
+
+concurrency:
+  group: claude-weekly-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: develop
+          fetch-depth: 100
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            あなたは ${{ github.repository }} の週次レビュー担当です。チェックアウト済みの develop ブランチを読み、
+            提案 Issue を起票してください。コードの変更、ブランチの作成、コミット、PR の作成は一切しないでください。
+
+            ## このリポジトリについて
+            moeru-ai/airi のフォークで、develop に独自の改修（Metrodoros連携、Muse/Zeno連携など）があります。AGENTS.md のルールに従ってください。変更したワークスペースの typecheck と関連テスト（`pnpm -F <package> typecheck`、`pnpm exec vitest run <path>`）と `pnpm lint` を実行してから終えてください。
+
+            ## 見る範囲
+            - develop で上流から加えた独自の改修部分（Metrodoros連携、Muse/Zeno連携、記憶・音声まわりなど。`git log` で densuke5G 由来のコミットを確認）を中心に。上流そのままのコードの問題は対象外
+            - 直近1週間のコミット（`git log --since="8 days ago" --stat`）で変わった箇所を優先し、時間が余れば全体も見てください。
+
+            ## 起票してよいもの
+            - 実際に再現しうるバグ、データの破損や消失、セキュリティ上の問題、明確な仕様との食い違い、壊れたテストなど、
+              根拠をコードの行で示せるものだけ。
+            - 好みのリファクタリング、命名、スタイル、推測だけの懸念は起票しないでください。
+            - 1回の実行で最大3件まで。重大なものから。見つからなければ何も起票せずに終えてください。
+
+            ## 重複の確認（必須）
+            起票する前に、開いている Issue と閉じた Issue の両方を確認し、同じ問題がすでにあれば起票しないでください。
+            - `gh issue list --state all --limit 200 --json number,title,labels,state`
+            - 気になるものは `gh issue view <番号>` で中身も確認する
+
+            ## Issue の書き方
+            - コマンド: `gh issue create --title "<タイトル>" --label claude-proposal --body-file <ファイル>`
+              （本文は Write で一時ファイルに書いてから渡してください。`claude-proposal` ラベルが存在せずに失敗した場合は、
+              `--label` を外して起票し、本文の先頭に「（claude-proposal ラベルが未作成）」と書いてください）
+            - タイトル: `[提案] ` で始め、問題を一言で。
+            - 本文: 「何が問題か」「根拠（ファイルパスと行番号、該当コードの抜粋）」「起きうる影響」「直し方の案」「確認方法（テストなど）」。
+            - 本文の最後に必ず次の1行を入れる:
+              `この提案を実装してよければ、この Issue に「claude」ラベルを付けてください。Claude がドラフトPRを作ります。`
+            - Issueは日本語で書いてください。コミットとPRのタイトルは、このリポジトリの慣習どおり英語のConventional Commits（例: `fix(stage-tamagotchi): ...`）にしてください。PRの説明は日本語で構いません。
+
+            最後に、起票した Issue の番号とタイトル、起票しなかった理由（重複など）を短くまとめて出力してください。
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 60
+            --allowedTools "Read,Glob,Grep,LS,Write,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(gh issue list:*),Bash(gh issue view:*),Bash(gh issue create:*),Bash(gh search issues:*),Bash(gh label list:*)"
