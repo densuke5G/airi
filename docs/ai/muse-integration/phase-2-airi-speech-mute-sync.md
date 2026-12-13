@@ -86,6 +86,7 @@
 - **`[MODIFY] apps/stage-tamagotchi/src/renderer/components/stage-islands/controls-island/index.vue`** ＆ **`[MODIFY] packages/i18n/src/locales/{en,ja}/stage.yaml`**
   - Zeno が接続されていなくても使える **「会議ミュート（能動発話の一時停止）」トグルボタン** をコントロールアイランドに追加する。
   - ボタン操作は `useSpeechOutputControlStore().setMeetingMuted` と `museBridgeCommand({ kind: 'set-meeting-mute', ... })` を連動させ、ON の状態が視覚的に一目で分かるアイコン・ツールチップにする。
+  - Zeno が接続されているときは、ボタン操作で Zeno の会議中ミュート（`zenoCommand({ kind: 'mute', ... })`）も同じ値にする。Zeno のスナップショットは `meetingMuted` を Zeno の値で上書きする。Zeno に送らないと、トグルがすぐに元へ戻る。
   - `packages/i18n` のルールに従い、`en` と `ja` ロケールのみ編集する。
 - **`[MODIFY] packages/stage-ui/src/stores/chat.ts`**
   - PC 前の直接 LLM 会話でユーザー送信とアシスタント応答が正常完了したタイミングで、現在アクティブなキャラクター ID とともに `museBridgeSyncTurn`（`source: 'airi'`）を非同期呼び出しする。

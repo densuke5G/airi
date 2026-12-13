@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { getOptionalMuseBridgeConnection } from '@proj-airi/stage-ui/services/muse/connection'
+import { getZenoConnection } from '@proj-airi/stage-ui/services/zeno/connection'
 import { useSpeechOutputControlStore } from '@proj-airi/stage-ui/stores/speech-output-control'
 import { storeToRefs } from 'pinia'
 import { computed } from 'vue'
@@ -25,6 +26,10 @@ function toggleMeetingMute() {
   const next = !meetingMuted.value
   speechOutputControlStore.setMeetingMuted(next)
   void getOptionalMuseBridgeConnection()?.command({ kind: 'set-meeting-mute', enabled: next }).catch(() => undefined)
+  // While Zeno is connected, each Zeno snapshot overwrites `meetingMuted` with Zeno's meeting mute.
+  // Zeno must receive the same value, or the next snapshot reverts the toggle.
+  // When Zeno is not connected, main rejects the command and the local toggle stays.
+  void getZenoConnection()?.command({ kind: 'mute', enabled: next, until: null }).catch(() => undefined)
 }
 </script>
 
