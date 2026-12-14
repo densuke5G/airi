@@ -1,3 +1,5 @@
+import { findSpeechTagSafeEnd } from '@proj-airi/pipelines-audio'
+
 const TAG_OPEN = '<|'
 const TAG_CLOSE = '|>'
 const ESCAPED_TAG_OPEN = '<{\'|\'}'
@@ -86,9 +88,12 @@ function createLlmMarkerParser(options?: MarkerParserOptions) {
         if (!inTag) {
           const openTagIndex = buffer.indexOf(TAG_OPEN)
           if (openTagIndex < 0) {
-            if (buffer.length - tailLength >= minLiteralEmitLength) {
-              const emit = buffer.slice(0, -tailLength)
-              buffer = buffer.slice(-tailLength)
+            // Hold back the end of the buffer while it can still become a marker or a speech tag.
+            // A half-formed speech tag, such as <whi or [soft bre, must not reach display or speech.
+            const emitLength = findSpeechTagSafeEnd(buffer, buffer.length - tailLength)
+            if (emitLength >= minLiteralEmitLength) {
+              const emit = buffer.slice(0, emitLength)
+              buffer = buffer.slice(emitLength)
               await onLiteral(emit)
             }
             break

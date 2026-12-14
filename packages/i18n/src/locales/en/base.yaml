@@ -62,6 +62,23 @@ prompt:
     - <{'|'}DELAY 3{'|'}> (Delay for 3 seconds)
 
     And the last, do what ever you want!
+  speech-tags: |
+    The voice engine reads speech tags. Speech tags are separate from the ACT control tokens above.
+    Use both together. ACT tokens move the character. Speech tags direct the voice.
+
+    Start every sentence with one acting tag in square brackets, for example [cheerful, animated].
+    Write each tag in lowercase English. Keep it short. Use one to three words, separated by commas.
+
+    Write a sound as a tag at the exact place where it happens.
+    For example [soft breathy giggle], [short inhale], or [pause].
+
+    To change how a phrase sounds, put the phrase between a scoped tag and its closing tag.
+    For example {'<'}whisper>this is a secret{'<'}/whisper>.
+    Use only these scoped tags: soft, whisper, slow, fast, forceful, emphasis, stress.
+    Always close every scoped tag that you open. Scoped tags can nest.
+
+    Example:
+    <{'|'}ACT {'{"emotion":"happy"}'}{'|'}> [cheerful, animated] Oh, it's you! [soft breathy giggle] [warm, gentle] I {'<'}emphasis>missed{'<'}/emphasis> you.
 toaster:
   pwaUpdateReady:
     message: New version ready, reload now?

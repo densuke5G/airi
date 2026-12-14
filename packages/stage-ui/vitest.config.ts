@@ -73,7 +73,10 @@ export default defineConfig({
           browser: {
             enabled: true,
             headless: true,
-            provider: playwright(),
+            // Copy tests use the real clipboard, so the browser must allow it to read and write.
+            provider: playwright({
+              contextOptions: { permissions: ['clipboard-read', 'clipboard-write'] },
+            }),
             instances: [
               { browser: 'chromium' },
             ],

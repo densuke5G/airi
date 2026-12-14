@@ -522,6 +522,8 @@ pages:
       model: 発話/モデル
       voice: 発話/音声
       voice-id-description: 音声サーバーの声ID（例：KonomiKohara）を入力します。空欄なら共通の声を使います。
+      style-caption: 発話/話し方の指示（Style caption）
+      style-caption-description: Irodori-TTS v5 でのみ使われます。声の話し方を1〜2文で書きます。空欄なら何も送りません。
     systemprompt: システムプロンプト
     title: AIRIカード
     try_different_search: 別の検索ワードを試してください

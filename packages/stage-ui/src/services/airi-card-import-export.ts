@@ -230,6 +230,7 @@ function sanitizeAiri(value: unknown, displayModelIdOverride?: string): AiriExte
       speech: {
         ...providerModel(modules.speech),
         voice_id: stringValue(speech.voice_id),
+        ...(typeof speech.style_caption === 'string' && speech.style_caption.trim() ? { style_caption: speech.style_caption } : {}),
       },
       ...(displayModelId ? { displayModelId } : {}),
       artistry: {

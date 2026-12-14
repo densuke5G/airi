@@ -4,6 +4,7 @@ import type { ChatHistoryReplyPayload } from '../reply'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { useIrodoriSpeechWhenAvailable } from '../../../../composables/use-irodori-speech'
 import { getChatReplyPreview } from '../reply'
 
 const props = defineProps<{
@@ -11,7 +12,8 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
-const preview = computed(() => getChatReplyPreview(props.target))
+const usesIrodori = useIrodoriSpeechWhenAvailable()
+const preview = computed(() => getChatReplyPreview(props.target, usesIrodori.value))
 </script>
 
 <template>

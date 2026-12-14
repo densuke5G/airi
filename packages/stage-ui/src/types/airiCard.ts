@@ -26,6 +26,11 @@ export interface AiriExtension {
       provider: string
       model: string
       voice_id: string
+      /**
+       * Style caption for Irodori-TTS v5. A short description of how the voice speaks.
+       * It is sent only when the active speech provider uses Irodori-TTS. An absent key means no caption.
+       */
+      style_caption?: string
 
       pitch?: number
       rate?: number

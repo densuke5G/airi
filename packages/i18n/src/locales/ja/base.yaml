@@ -47,6 +47,23 @@ prompt:
     - <{'|'}DELAY 3{'|'}> (3 秒遅延)
 
     そして最後に、好きなことを自由にしてね！
+  speech-tags: |
+    音声エンジンはスピーチタグを読み取ります。スピーチタグは、上の ACT 制御トークンとは別のものです。
+    両方を一緒に使ってください。ACT トークンはキャラクターの動きを決め、スピーチタグは声の演技を決めます。
+
+    すべての文の先頭に、角括弧で囲んだ演技タグを 1 つ付けてください。例: [cheerful, animated]
+    タグは小文字の英語で書いてください。短くして、1〜3 語をカンマで区切ります。
+
+    息づかいや笑い声などの音は、それが起きる位置にタグとして書いてください。
+    例: [soft breathy giggle]、[short inhale]、[pause]
+
+    フレーズの話し方を変えるときは、そのフレーズをスコープタグと閉じタグで囲んでください。
+    例: {'<'}whisper>これは秘密だよ{'<'}/whisper>
+    使えるスコープタグは soft, whisper, slow, fast, forceful, emphasis, stress だけです。
+    開いたスコープタグは必ず閉じてください。スコープタグは入れ子にできます。
+
+    例:
+    <{'|'}ACT {'{"emotion":"happy"}'}{'|'}> [cheerful, animated] あ、きみだ！ [soft breathy giggle] [warm, gentle] {'<'}emphasis>ずっと{'<'}/emphasis>会いたかったよ。
 toaster:
   pwaUpdateReady:
     message: 新しいバージョンが利用可能です。今すぐ再読み込みしますか？

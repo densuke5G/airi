@@ -4,6 +4,7 @@ import type { Position } from 'unist'
 import rehypeParse from 'rehype-parse'
 import rehypeStringify from 'rehype-stringify'
 
+import { hideScopedSpeechTags, isScopedSpeechTagMarkup, revealScopedSpeechTags } from '@proj-airi/pipelines-audio'
 import { unified } from 'unified'
 import { visit } from 'unist-util-visit'
 
@@ -27,7 +28,9 @@ export interface CategorizedResponse {
 
 /**
  * Maps tag names to categories
- * All tags are treated as reasoning (filtered from TTS)
+ * All tags that reach this point are treated as reasoning (filtered from TTS).
+ * The scoped speech tags of Irodori-TTS, such as <whisper>, never reach it. They are hidden from the parser
+ * with hideScopedSpeechTags, so they stay in the speech text and the TTS engine reads them.
  */
 function mapTagNameToCategory(_tagName: string): ResponseCategory {
   // All tags are reasoning - no need to distinguish tag names
@@ -46,12 +49,13 @@ interface ExtractedTag {
  * Extracts all XML-like tags from a response using rehype pipeline
  * Works with any tag format: <tag>content</tag>
  * Only extracts tags that are actually complete (have closing tags in source)
+ * Scoped speech tags are plain text here. They keep their length, so offsets match the response.
  */
 function extractAllTags(response: string): ExtractedTag[] {
   const tags: ExtractedTag[] = []
 
   try {
-    const tree = unified().use(rehypeParse, { fragment: true }).parse(response) as Root
+    const tree = unified().use(rehypeParse, { fragment: true }).parse(hideScopedSpeechTags(response)) as Root
 
     visit(tree, 'element', (node: Element) => {
       const position = node.position
@@ -77,7 +81,7 @@ function extractAllTags(response: string): ExtractedTag[] {
 
       tags.push({
         tagName: node.tagName,
-        content: extractTextContent(node),
+        content: revealScopedSpeechTags(extractTextContent(node)),
         fullMatch,
         startIndex,
         endIndex,
@@ -224,15 +228,19 @@ export function createStreamingCategorizer(
   type TagState = 'outside' | 'in-opening-tag' | 'in-content' | 'in-closing-tag'
   let tagState: TagState = 'outside'
   let tagStackDepth = 0
+  // Text of the tag that is being read, so a scoped speech tag does not change the depth
+  let tagText = ''
 
-  // Fallback for filterToSpeech - uses rehype for robust incomplete tag detection
+  // Fallback for filterToSpeech - uses rehype to detect incomplete tags.
+  // A scoped speech tag is hidden first. A <whisper> that has not closed yet is speech, not an incomplete tag.
   function checkIncompleteTag(): boolean {
     try {
-      const tree = unified().use(rehypeParse, { fragment: true }).parse(buffer) as Root
+      const visibleBuffer = hideScopedSpeechTags(buffer)
+      const tree = unified().use(rehypeParse, { fragment: true }).parse(visibleBuffer) as Root
       const stringified = unified().use(rehypeStringify).stringify(tree).toString()
 
-      if (stringified !== buffer) {
-        const bufferEnd = buffer.trim().slice(-30)
+      if (stringified !== visibleBuffer) {
+        const bufferEnd = visibleBuffer.trim().slice(-30)
         const stringifiedEnd = stringified.trim().slice(-30)
         return bufferEnd !== stringifiedEnd
       }
@@ -247,6 +255,7 @@ export function createStreamingCategorizer(
 
   // Tracks tag state incrementally (O(chunk.length)) to detect when tags close
   // Returns true when the outermost tag just closed
+  // A scoped speech tag, such as <whisper>, is speech and does not count as a tag here
   function processChunkIncrementally(chunk: string): boolean {
     let tagJustClosed = false
 
@@ -254,42 +263,42 @@ export function createStreamingCategorizer(
       const char = chunk[i]
 
       switch (tagState) {
-        case 'outside': {
+        case 'outside':
+        case 'in-content': {
           if (char === '<') {
             if (i + 1 < chunk.length && chunk[i + 1] === '/') {
               tagState = 'in-closing-tag'
+              tagText = '</'
               i++
             }
             else {
               tagState = 'in-opening-tag'
+              tagText = '<'
             }
           }
           break
         }
 
         case 'in-opening-tag': {
+          tagText += char
           if (char === '>') {
+            if (isScopedSpeechTagMarkup(tagText)) {
+              tagState = tagStackDepth > 0 ? 'in-content' : 'outside'
+              break
+            }
             tagState = 'in-content'
             tagStackDepth++
           }
           break
         }
 
-        case 'in-content': {
-          if (char === '<') {
-            if (i + 1 < chunk.length && chunk[i + 1] === '/') {
-              tagState = 'in-closing-tag'
-              i++
-            }
-            else {
-              tagState = 'in-opening-tag'
-            }
-          }
-          break
-        }
-
         case 'in-closing-tag': {
+          tagText += char
           if (char === '>') {
+            if (isScopedSpeechTagMarkup(tagText)) {
+              tagState = tagStackDepth > 0 ? 'in-content' : 'outside'
+              break
+            }
             tagStackDepth--
             if (tagStackDepth === 0) {
               tagState = 'outside'
@@ -368,7 +377,7 @@ export function createStreamingCategorizer(
       // Check if we're currently inside an incomplete tag
       if (checkIncompleteTag()) {
         // Try to find where the tag closes in the combined buffer + text
-        const fullText = buffer + text
+        const fullText = hideScopedSpeechTags(buffer + text)
         try {
           const tree = unified().use(rehypeParse, { fragment: true }).parse(fullText) as Root
           let closingOffset = -1

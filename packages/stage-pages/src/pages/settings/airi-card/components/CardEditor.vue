@@ -87,6 +87,7 @@ const selectedVisionModel = ref<string>('')
 const selectedSpeechProvider = ref<string>('')
 const selectedSpeechModel = ref<string>('')
 const selectedSpeechVoiceId = ref<string>('')
+const selectedSpeechStyleCaption = ref<string>('')
 const previewVoices = ref<VoiceInfo[]>([])
 const selectedDisplayModelId = ref<string>('')
 
@@ -333,6 +334,7 @@ const moduleFieldLabelClasses = [
 ]
 const editorTextareaClass = 'min-h-40 md:min-h-[clamp(12rem,30dvh,24rem)]'
 const editorLongTextareaClass = 'min-h-48 md:min-h-[clamp(14rem,34dvh,28rem)]'
+const editorShortTextareaClass = 'min-h-24'
 
 const activeSectionId = ref('')
 
@@ -457,6 +459,7 @@ function initializeCard(): Card {
   selectedSpeechProvider.value = moduleSettings.speech.provider
   selectedSpeechModel.value = moduleSettings.speech.model
   selectedSpeechVoiceId.value = moduleSettings.speech.voice_id
+  selectedSpeechStyleCaption.value = moduleSettings.speech.style_caption ?? ''
   selectedDisplayModelId.value = moduleSettings.displayModelId ?? ''
 
   // NOTICE: keep legacy `extensions.airi.artistry` fallback so existing cards continue to load.
@@ -501,6 +504,7 @@ interface EditorSnapshot {
     provider: string
     model: string
     voiceId: string
+    styleCaption: string
   }
   displayModelId: string
   artistry: {
@@ -531,6 +535,7 @@ function createEditorSnapshot(): EditorSnapshot {
       provider: selectedSpeechProvider.value,
       model: selectedSpeechModel.value,
       voiceId: selectedSpeechVoiceId.value,
+      styleCaption: selectedSpeechStyleCaption.value,
     },
     displayModelId: selectedDisplayModelId.value,
     artistry: {
@@ -670,6 +675,7 @@ async function handleSave(activate: boolean) {
         provider: selectedSpeechProvider.value,
         model: selectedSpeechModel.value,
         voice_id: selectedSpeechVoiceId.value,
+        style_caption: selectedSpeechStyleCaption.value,
       },
       displayModelId: selectedDisplayModelId.value,
       artistry: {
@@ -1025,6 +1031,18 @@ function handleBack() {
                       :options="speechVoiceOptions"
                       :placeholder="getDefaultPlaceholder()"
                       class="w-full"
+                    />
+                  </div>
+                  <div :class="['flex flex-col gap-1.5', 'sm:col-span-2']">
+                    <label :class="moduleFieldLabelClasses">
+                      {{ t('settings.pages.card.speech.style-caption') }}
+                    </label>
+                    <FieldInput
+                      v-model="selectedSpeechStyleCaption"
+                      :single-line="false"
+                      :description="t('settings.pages.card.speech.style-caption-description')"
+                      :input-class="editorShortTextareaClass"
+                      data-testid="card-speech-style-caption"
                     />
                   </div>
                 </div>

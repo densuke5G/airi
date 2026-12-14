@@ -132,12 +132,10 @@ describe('airi-card store', () => {
 
   // ROOT CAUSE:
   //
-  // The default card took a snapshot before sign-in. Its speech provider was
-  // `speech-noop`, so a later activation replaced the official speech provider.
-  // The card then showed missing module settings instead of inherited settings.
+  // The default card took a snapshot before sign-in with the `speech-noop` provider.
+  // A later activation replaced the official speech provider with it.
   //
-  // We fix this by keeping the default card module fields empty. Empty fields
-  // inherit the global module settings and never replace them during activation.
+  // We fix this by keeping the default card module fields empty, so they inherit global settings.
   it('keeps default card modules inherited after authenticated defaults load', async () => {
     const consciousnessStore = useConsciousnessStore()
     const speechStore = useSpeechStore()
@@ -363,12 +361,10 @@ describe('airi-card store', () => {
 
   // ROOT CAUSE:
   //
-  // Card activation changes `activeCardId`, but the previous implementation
-  // only observed the debounced `activeCard` object. Some card switchers keep
-  // the same object reference while changing the selected ID, so the runtime
-  // stage model stayed on the previous card's model.
+  // Activation changes `activeCardId`, but the code only watched the `activeCard` object.
+  // Some switchers keep the same object, so the stage model stayed on the previous card.
   //
-  // We fixed this by applying card settings from the stable activation key.
+  // We fixed this by applying card settings from the activation key.
   // https://github.com/moeru-ai/airi/issues/2089
   it('issue #2089: applies the activated card display model to the stage runtime', async () => {
     const stageModelStore = useSettingsStageModel()
@@ -446,13 +442,10 @@ describe('airi-card store', () => {
 
   // ROOT CAUSE:
   //
-  // pinia-plugin-synced applies a structured clone of every synchronized
-  // store. The clone replaced the active card object, so the runtime watcher
-  // treated unchanged card settings as an edit. Applying those settings
-  // mutated other synchronized stores and committed another full snapshot.
+  // pinia-plugin-synced replaced the active card with a structured clone.
+  // The watcher treated it as an edit, changed other synced stores, and sent another snapshot.
   //
-  // We prevent the feedback loop by applying runtime settings only through an
-  // explicit card command, never in response to a state snapshot.
+  // We stop the loop by applying runtime settings only through an explicit card command.
   it('does not reapply runtime settings for an unchanged synchronized card snapshot', async () => {
     const cardStore = useAiriCardStore()
     await cardStore.initialize()
@@ -516,6 +509,74 @@ describe('airi-card store', () => {
       provider: 'elevenlabs',
       model: 'eleven_multilingual_v2',
       voice_id: 'aria',
+    })
+  })
+
+  describe('style caption', () => {
+    const caption = '落ち着いた女性の声で、ゆっくり話す。'
+
+    function createSpeechCard(speech: Record<string, unknown>) {
+      return {
+        name: 'Caption card',
+        version: '1.0.0',
+        greetings: [],
+        messageExample: [],
+        extensions: {
+          airi: {
+            modules: {
+              consciousness: { provider: 'mock-consciousness-provider', model: 'mock-consciousness-model' },
+              vision: { provider: 'mock-vision-provider', model: 'mock-vision-model' },
+              speech: { provider: 'mock-speech-provider', model: 'mock-speech-model', voice_id: 'mock-speech-voice', ...speech },
+            },
+            agents: {},
+          },
+        },
+      }
+    }
+
+    it('keeps the caption when the card is added and read back', async () => {
+      const cardStore = useAiriCardStore()
+      await cardStore.initialize()
+
+      const cardId = await cardStore.addCard(createSpeechCard({ style_caption: caption }), 'scratch')
+
+      expect(cardStore.getCard(cardId)?.extensions.airi.modules.speech.style_caption).toBe(caption)
+    })
+
+    it('loads a card without a caption and does not add the key', async () => {
+      const cardStore = useAiriCardStore()
+      await cardStore.initialize()
+
+      const cardId = await cardStore.addCard(createSpeechCard({}), 'scratch')
+
+      expect(cardStore.getCard(cardId)?.extensions.airi.modules.speech).not.toHaveProperty('style_caption')
+    })
+
+    it('keeps the caption when the card is updated and activated', async () => {
+      const cardStore = useAiriCardStore()
+      await cardStore.initialize()
+      const cardId = await cardStore.addCard(createSpeechCard({ style_caption: caption }), 'scratch')
+
+      expect(await cardStore.updateCard(cardId, { ...createSpeechCard({ style_caption: caption }), description: 'Edited' })).toBe(true)
+      await cardStore.activateCard(cardId)
+
+      expect(cardStore.activeCard?.description).toBe('Edited')
+      expect(cardStore.activeCard?.extensions.airi.modules.speech.style_caption).toBe(caption)
+    })
+
+    it('keeps the caption when the speech module settings change on the active card', async () => {
+      const cardStore = useAiriCardStore()
+      await cardStore.initialize()
+      const cardId = await cardStore.addCard(createSpeechCard({ style_caption: caption }), 'scratch')
+      await cardStore.activateCard(cardId)
+
+      expect(await cardStore.updateActiveCardSpeech({ provider: 'elevenlabs', model: 'eleven_multilingual_v2', voice_id: 'aria' })).toBe(true)
+
+      expect(cardStore.activeCard?.extensions.airi.modules.speech).toMatchObject({
+        provider: 'elevenlabs',
+        voice_id: 'aria',
+        style_caption: caption,
+      })
     })
   })
 

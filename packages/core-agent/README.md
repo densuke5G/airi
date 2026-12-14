@@ -85,3 +85,13 @@ The host renderer resolves the ID to local artwork. The core has no image assets
 This limit includes host setup, storage, and transport overhead. It is separate from a memory recall performance target.
 The runtime passes one absolute deadline to the host and aborts preparation when that deadline expires.
 User cancellation also aborts preparation. Late results never start provider generation.
+
+## Speech tags
+
+The seven scoped speech tags of Irodori-TTS are speech, not reasoning. They are `soft`, `whisper`, `slow`, `fast`, `forceful`, `emphasis`, and `stress`.
+The categoriser hides them from its HTML parser, so `<whisper>words</whisper>` stays in the speech text and in the chat text.
+Any other tag, such as `<think>`, is still reasoning and stays out of speech.
+
+The marker parser holds back text that can still become a speech tag, for example `<whi` or `[soft bre`.
+A half-formed tag never reaches the display or the speech hooks. `end()` releases the held text.
+The tag definitions come from `@proj-airi/pipelines-audio`.

@@ -4,7 +4,7 @@ import type { TtsInputChunk } from './tts-chunker'
 
 import { describe, expect, it } from 'vitest'
 
-import { chunkTtsInput, createTtsSegmentStream, isProbablyAngleTag, processNarrative } from './tts-chunker'
+import { chunkTtsInput, createTtsSegmentStream, isProbablyAngleTag, processNarrative, TTS_SPECIAL_TOKEN } from './tts-chunker'
 
 async function collectChunkText(input: string) {
   const chunks: string[] = []
@@ -252,5 +252,194 @@ describe('sentence group synthesis', () => {
     controller!.close()
     expect((await iterator.next()).value?.text).toBe('またね。')
     expect((await iterator.next()).done).toBe(true)
+  })
+})
+
+describe('sentence group synthesis with speech tags', () => {
+  const sentenceChunking = { minChars: 30, maxChars: 50, sentences: 2 }
+  const first = 'こんにちは、今日は一緒にゆっくり過ごしましょう。作業の前に、お茶でひと息つきましょう。'
+  const second = '疲れたときには、無理をせずに休んでください。話したくなったら、いつでも声をかけてくださいね。'
+
+  async function collect(text: string, limits = sentenceChunking) {
+    const chunks: TtsInputChunk[] = []
+    for await (const chunk of chunkTtsInput(text, { sentenceChunking: limits }))
+      chunks.push(chunk)
+    return chunks.map(chunk => chunk.text)
+  }
+
+  async function collectFromPieces(pieces: string[]) {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const piece of pieces)
+          controller.enqueue(new TextEncoder().encode(piece))
+        controller.close()
+      },
+    })
+    const chunks: string[] = []
+    for await (const chunk of chunkTtsInput(stream.getReader(), { sentenceChunking }))
+      chunks.push(chunk.text)
+    return chunks
+  }
+
+  it('closes a scoped tag at the end of a group and opens it again in the next group', async () => {
+    expect(await collect(`<whisper>${first}${second}</whisper>`)).toEqual([
+      `<whisper>${first}</whisper>`,
+      `<whisper>${second}</whisper>`,
+    ])
+  })
+
+  it('closes and opens again a scoped tag that has a blank before its closing bracket', async () => {
+    expect(await collect(`<whisper >${first}${second}</whisper >`)).toEqual([
+      `<whisper >${first}</whisper>`,
+      `<whisper>${second}</whisper >`,
+    ])
+  })
+
+  it('opens nested scoped tags again in the same order', async () => {
+    expect(await collect(`<soft><whisper>${first}${second}</whisper></soft>`)).toEqual([
+      `<soft><whisper>${first}</whisper></soft>`,
+      `<soft><whisper>${second}</whisper></soft>`,
+    ])
+  })
+
+  it('treats a scoped tag that is never closed as open until the response ends', async () => {
+    expect(await collect(`<soft>${first}${second}`)).toEqual([
+      `<soft>${first}</soft>`,
+      `<soft>${second}</soft>`,
+    ])
+  })
+
+  it('removes a scoped tag pair that encloses nothing after a split', async () => {
+    expect(await collect(`<whisper>${first}</whisper>${second}`)).toEqual([
+      `<whisper>${first}</whisper>`,
+      second,
+    ])
+  })
+
+  it('keeps a scoped tag that closes before the split as it is', async () => {
+    expect(await collect(`<emphasis>絶対</emphasis>に${first}${second}`)).toEqual([
+      `<emphasis>絶対</emphasis>に${first}`,
+      second,
+    ])
+  })
+
+  it('joins text that holds only tags to the group before it', async () => {
+    expect(await collect(`${first}${second}[long breathy sigh]`)).toEqual([
+      first,
+      `${second}[long breathy sigh]`,
+    ])
+  })
+
+  it('joins a trailing tag that arrives in small pieces', async () => {
+    const pieces = [...`${first}${second}[long breathy sigh]`]
+
+    expect(await collectFromPieces(pieces)).toEqual([first, `${second}[long breathy sigh]`])
+  })
+
+  it('sends a group on its own when the next text comes too late to join it', async () => {
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+    const stream = new ReadableStream<Uint8Array>({
+      start(value) { controller = value },
+    })
+    const iterator = chunkTtsInput(stream.getReader(), { sentenceChunking })
+    const next = iterator.next()
+
+    controller!.enqueue(new TextEncoder().encode(`${first}\n`))
+    expect((await next).value?.text).toBe(first)
+    await new Promise(resolve => setTimeout(resolve, 400))
+    controller!.enqueue(new TextEncoder().encode('[long breathy sigh]'))
+    controller!.close()
+
+    expect((await iterator.next()).value?.text).toBe('[long breathy sigh]')
+    expect((await iterator.next()).done).toBe(true)
+  })
+
+  it('does not extend the wait when blanks and tags keep arriving', async () => {
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+    const stream = new ReadableStream<Uint8Array>({
+      start(value) { controller = value },
+    })
+    const iterator = chunkTtsInput(stream.getReader(), { sentenceChunking })
+    const next = iterator.next()
+
+    const startedAt = performance.now()
+    controller!.enqueue(new TextEncoder().encode(`${first}\n`))
+    // A blank or a tag arrives every 100 ms for 1.2 seconds, so a wait that restarts never ends in that time.
+    const feeding = (async () => {
+      for (let index = 0; index < 12; index++) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        controller!.enqueue(new TextEncoder().encode(index % 2 === 0 ? ' ' : '[pause]'))
+      }
+    })()
+
+    const result = await next
+    const waited = performance.now() - startedAt
+    await feeding
+    controller!.close()
+
+    expect(result.value?.text).toBe(first)
+    expect(waited).toBeLessThan(700)
+  })
+
+  it('joins trailing tags inside an open scoped tag to the group before it', async () => {
+    expect(await collect(`<whisper>${first}${second}[soft breathy giggle]</whisper>`)).toEqual([
+      `<whisper>${first}</whisper>`,
+      `<whisper>${second}[soft breathy giggle]</whisper>`,
+    ])
+  })
+
+  it('keeps a tag after a group boundary with the group that it leads', async () => {
+    expect(await collect(`${first}[cheerful, animated]${second}`)).toEqual([
+      first,
+      `[cheerful, animated]${second}`,
+    ])
+  })
+
+  it('does not count tag characters towards the minimum size', async () => {
+    const text = '[cheerful, animated, excited]うん。そうだね。<whisper>いいよ</whisper>'
+
+    expect(await collect(text)).toEqual([text])
+  })
+
+  it('does not count tag characters towards the maximum size', async () => {
+    const tagged = `[cheerful, animated, excited, very happy]${first}`
+    const rest = 'またね。'
+
+    expect(await collect(tagged + rest)).toEqual([tagged, rest])
+  })
+
+  it('returns a response of only tags as one group', async () => {
+    expect(await collect('[long breathy sigh]')).toEqual(['[long breathy sigh]'])
+  })
+
+  it('counts a Markdown link as speakable text, not as a tag', async () => {
+    const limits = { minChars: 8, maxChars: 50, sentences: 1 }
+
+    expect(await collect('[docs](u)です。次です。', limits)).toEqual(['[docs](u)です。', '次です。'])
+  })
+
+  it('keeps each special marker after the group that was open when it arrived', async () => {
+    const chunks: TtsInputChunk[] = []
+    const input = `${TTS_SPECIAL_TOKEN}<whisper>${first}${TTS_SPECIAL_TOKEN}${second}</whisper>`
+    for await (const chunk of chunkTtsInput(input, { sentenceChunking }))
+      chunks.push(chunk)
+
+    expect(chunks.map(chunk => [chunk.reason, chunk.text])).toEqual([
+      ['hard', `<whisper>${first}</whisper>`],
+      ['special', ''],
+      ['flush', `<whisper>${second}</whisper>`],
+      ['special', ''],
+    ])
+  })
+})
+
+describe('chunk boundaries without sentence grouping', () => {
+  it('does not add or move speech tags when the provider does not group sentences', async () => {
+    const input = '<whisper>こんにちは。今日は、いい天気ですね。</whisper>[soft breathy giggle]'
+    const chunks = await collectChunkText(input)
+
+    expect(chunks.join('')).toBe(input)
+    expect(chunks.join('').match(/<\/whisper>/g)).toHaveLength(1)
+    expect(chunks.join('').match(/<whisper>/g)).toHaveLength(1)
   })
 })
