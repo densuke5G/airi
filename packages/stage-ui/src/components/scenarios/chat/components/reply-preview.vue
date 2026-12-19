@@ -5,6 +5,7 @@ import { IconButton } from '@proj-airi/ui'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import { useIrodoriSpeechWhenAvailable } from '../../../../composables/use-irodori-speech'
 import { getChatReplyPreview } from '../reply'
 
 const props = defineProps<{
@@ -19,7 +20,8 @@ const { t } = useI18n()
 const contentRef = useTemplateRef<HTMLElement>('content')
 const renderedTarget = shallowRef(props.target)
 const expandedHeight = shallowRef(0)
-const preview = computed(() => renderedTarget.value ? getChatReplyPreview(renderedTarget.value) : '')
+const usesIrodori = useIrodoriSpeechWhenAvailable()
+const preview = computed(() => renderedTarget.value ? getChatReplyPreview(renderedTarget.value, usesIrodori.value) : '')
 const transitionStyle = computed(() => ({
   maxHeight: props.target ? `${expandedHeight.value}px` : '0px',
 }))

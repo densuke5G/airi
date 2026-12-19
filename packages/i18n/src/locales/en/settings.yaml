@@ -625,6 +625,8 @@ pages:
       model: Speech / Model
       voice: Speech / Voice
       voice-id-description: Enter the voice ID from your speech server, for example KonomiKohara. Leave empty to inherit the global voice.
+      style-caption: Speech / Style caption
+      style-caption-description: Only Irodori-TTS v5 uses this. Write one or two sentences about how the voice speaks. Leave empty to send nothing.
     systemprompt: System Prompt
     title: AIRI Card
     try_different_search: Try a different search term

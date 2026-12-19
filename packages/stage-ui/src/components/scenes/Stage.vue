@@ -15,7 +15,7 @@ import { defineInvokeHandler } from '@moeru/eventa'
 import { errorMessageFrom, sleep } from '@moeru/std'
 import { createLive2DLipSync } from '@proj-airi/model-driver-lipsync'
 import { wlipsyncProfile } from '@proj-airi/model-driver-lipsync/shared/wlipsync'
-import { createPlaybackManager, createSpeechPipeline, createTtsSegmentStream, normalizeActPayload } from '@proj-airi/pipelines-audio'
+import { createPlaybackManager, createSpeechPipeline, createTtsSegmentStream, normalizeActPayload, stripSpeechTags } from '@proj-airi/pipelines-audio'
 import { presenceBubbleIdle, presenceBubbleThinking } from '@proj-airi/stage-shared'
 import { defaultLive2DMotionControlDynamics, Live2DScene, useLive2DMotionControl, useLive2dParams, useSettingsLive2d } from '@proj-airi/stage-ui-live2d'
 import { MMDScene } from '@proj-airi/stage-ui-mmd'
@@ -39,10 +39,12 @@ import StageRenderError from './stage-render-error.vue'
 import { useDuckDb } from '../../composables/use-duck-db'
 import { useIOTraceBridge } from '../../composables/use-io-trace-bridge'
 import { initIOTracer } from '../../composables/use-io-tracer'
+import { useIrodoriSpeech } from '../../composables/use-irodori-speech'
 import { Emotion, EMOTION_EmotionMotionName_value, EMOTION_VRMExpressionName_value, EmotionThinkMotionName } from '../../constants/emotions'
 import { live2dMotionMagicProfiles, useLive2DMotionMagic, useLive2DMotionMagicSettings } from '../../features/motions/live2d'
 import { getDefinedProvider } from '../../libs/providers/providers'
 import { OFFICIAL_SPEECH_PROVIDER_ID, OFFICIAL_SPEECH_STREAMING_PROVIDER_ID } from '../../libs/providers/providers/official'
+import { resolveIrodoriSpeechProvider } from '../../libs/speech/irodori'
 import { bindSpeakingStateToPlaybackManager } from '../../libs/speech/playback-speaking-state'
 import { createStageTtsSession } from '../../libs/speech/tts-session'
 import { registerLive2DExpressionHost } from '../../services/live2d-expression'
@@ -559,14 +561,11 @@ function resolveStageVoiceType(): 'official_selected' | 'custom_configured' {
   return activeSpeechProvider.value === OFFICIAL_SPEECH_PROVIDER_ID || activeSpeechProvider.value === OFFICIAL_SPEECH_STREAMING_PROVIDER_ID ? 'official_selected' : 'custom_configured'
 }
 
-function usesIrodori(): boolean {
-  return activeSpeechProvider.value === 'openai-compatible-audio-speech'
-    && providerStore.getProviderConfig(activeSpeechProvider.value)?.model === 'irodori-tts'
-}
+const usesIrodori = useIrodoriSpeech()
 
 const speechPipeline = createSpeechPipeline<AudioBuffer>({
   segmenter: (tokens, meta) => createTtsSegmentStream(tokens, meta, {
-    sentenceChunking: usesIrodori() ? { minChars: 30, maxChars: 50, sentences: 2 } : undefined,
+    sentenceChunking: usesIrodori.value ? { minChars: 30, maxChars: 50, sentences: 2 } : undefined,
   }),
   tts: async (request, signal) => {
     if (!await authorizeZeno(request.intentId))
@@ -583,14 +582,9 @@ const speechPipeline = createSpeechPipeline<AudioBuffer>({
     if (!activeSpeechProvider.value)
       return null
 
-    // Streaming provider must NEVER reach this per-segment callback. The
-    // streaming code path opens its own ws at `onBeforeMessageComposed`
-    // and bypasses speech-pipeline entirely. If we got here while the
-    // streaming provider is active, the open path failed (most often:
-    // voice catalog hadn't finished loading when the user sent the
-    // message). The old fallback would silently re-open a fresh ws per
-    // segment — exactly the behavior the refactor is meant to delete.
-    // Codex review MEDIUM #3: refuse loudly instead.
+    // The streaming provider opens its own ws at `onBeforeMessageComposed` and never uses this callback.
+    // Reaching here means that open failed, often because the voice catalog was still loading.
+    // Refuse loudly instead of opening a new ws per segment (Codex review MEDIUM #3).
     if (resolveSpeechTransport(activeSpeechProvider.value) === 'bidirectional-ws') {
       console.warn('[Speech Pipeline] bidirectional-ws provider reached per-segment fallback', {
         reason: 'streaming session was not opened at intent start (voice unset?)',
@@ -668,16 +662,11 @@ const speechPipeline = createSpeechPipeline<AudioBuffer>({
         supportsSSML: speechStore.supportsSSML,
       })
 
-      let synthesisProvider = provider
-      if (usesIrodori()) {
-        synthesisProvider = {
-          ...provider,
-          speech: (selectedModel, config) => ({
-            ...provider.speech(selectedModel, config),
-            irodori: { chunking_enabled: false },
-          }),
-        }
-      }
+      const synthesisProvider = resolveIrodoriSpeechProvider(provider, {
+        providerId: activeSpeechProvider.value,
+        providerConfig,
+        card: activeCard.value,
+      })
 
       // Non-streaming providers only: synth via REST. Streaming provider
       // was already early-returned above; it owns its own ws path opened
@@ -845,18 +834,20 @@ bindSpeakingStateToPlaybackManager(playbackManager, {
   },
   onStart: ({ item }) => {
     expressionSpeechActivity.add(`audio:${item.id}`)
+    // Speech tags of Irodori-TTS direct the voice. They are not text for people to read.
+    const displayText = usesIrodori.value ? stripSpeechTags(item.text) : item.text
     // NOTICE: postCaption and postPresent may throw errors if the BroadcastChannel is closed
     // (e.g., when navigating away from the page). We wrap these in try-catch to prevent
     // breaking playback when the channel is unavailable.
-    assistantCaption.value += ` ${item.text}`
+    assistantCaption.value += ` ${displayText}`
     try {
-      postCaption({ type: 'caption-assistant', text: item.text })
+      postCaption({ type: 'caption-assistant', text: displayText })
     }
     catch {
       // BroadcastChannel may be closed - don't break playback
     }
     try {
-      postPresent({ type: 'assistant-append', text: item.text })
+      postPresent({ type: 'assistant-append', text: displayText })
     }
     catch {
       // BroadcastChannel may be closed - don't break playback
@@ -947,12 +938,9 @@ function setupAnalyser() {
   }
 }
 
-// One TTS session per LLM intent. The active provider determines which
-// adapter `createStageTtsSession` returns: the segmenter-based adapter for
-// every non-streaming provider, or the bidirectional WebSocket adapter
-// for the official streaming provider. Stage.vue intentionally does NOT
-// branch on provider id anywhere below — the factory is the single
-// decision point. See `packages/stage-ui/src/libs/speech/tts-session.ts`.
+// One TTS session per LLM intent. `createStageTtsSession` picks the adapter from the active provider:
+// the segmenter adapter, or the WebSocket adapter for the official streaming provider.
+// Code below does not branch on provider id. See `packages/stage-ui/src/libs/speech/tts-session.ts`.
 
 function settleZeno(intentId: string) {
   const attempt = zenoAttempts.get(intentId)
@@ -999,21 +987,14 @@ function buildStreamingSnapshot(turnId: string): StreamingSessionSnapshot | null
   if (speechMuted.value)
     return null
 
-  // Snapshotted once per session, so a mid-session provider/voice swap
-  // does not corrupt an in-flight session — the watcher below detects
-  // changes and tears down explicitly. Returns `null` when streaming
-  // can't be opened (no voice picked, no audioContext, no model);
-  // `createStageTtsSession` falls back to the segmenter adapter in that
-  // case, which is the right behaviour for the rest of the providers too.
+  // Read once per session. A provider or voice change does not affect a running session, because the watcher below ends it.
+  // Returns `null` without a voice, an audioContext or a model. Then `createStageTtsSession` uses the segmenter adapter.
   const voiceId = activeSpeechVoice.value?.id
   if (!voiceId)
     return null
-  // Resolve the concrete streaming model id. The active speech model is only
-  // valid here when it carries the `<backend>/<api_resource_id>` shape the ws
-  // upstream expects — the HTTP TTS `auto` alias (and an empty selection after
-  // a provider switch) must NOT reach the bridge, so fall back to the
-  // server-curated default instead of a hardcoded id. Returns null (segmenter
-  // fallback) when neither resolves, rather than guessing a resource id.
+  // The ws upstream needs a model id of the form `<backend>/<api_resource_id>`.
+  // The HTTP `auto` alias and an empty selection must not reach the bridge, so use the server default.
+  // Returns null (segmenter fallback) when neither resolves.
   const sessionModel = resolveStreamingSessionModel()
   if (!sessionModel)
     return null
@@ -1048,11 +1029,9 @@ function resolveSpeechTransport(providerId: string | null | undefined): SpeechTr
 }
 
 function openTtsSession(turnId: string, ownerId = activeCardId.value): StageTtsSession {
-  // A session must only clear the module-level `currentSession` if it IS that session. The previous
-  // code cleared it whenever any `stream-` session completed, which is unsafe once sessions exist that
-  // are not assigned to `currentSession` (e.g. one-off read-aloud sessions): one of those finishing
-  // would null a still-active chat session and drop the rest of the reply. Capture the session and
-  // compare identity; the `stream-` guard is preserved so segmenter sessions still don't self-clear.
+  // A session clears `currentSession` only when it is that session.
+  // A one-off read-aloud session that ends must not clear an active chat session and drop the rest of the reply.
+  // The `stream-` guard stays, so segmenter sessions do not clear themselves.
   let session: StageTtsSession | null = null
   const clearIfActive = () => {
     if (session)
@@ -1191,13 +1170,8 @@ chatHookCleanups.push(onAssistantResponseEnd(async (_message, context) => {
   if (context.requestContextId)
     return
   currentSession?.end()
-  // Streaming sessions null-out via the onDone hook; segmenter sessions
-  // stay around until the next `onBeforeMessageComposed` cancels them
-  // (the segmenter pipeline's IntentHandle.end is idempotent and
-  // ResourceMessages still arrive after end() — clearing here would
-  // race with the pipeline's own cleanup). Keep the ref pointing at
-  // the just-ended session; it costs nothing and the next message
-  // replaces it.
+  // Keep the ref on the ended session. Streaming sessions clear it in onDone.
+  // The next `onBeforeMessageComposed` cancels a segmenter session. Clearing here races the pipeline cleanup.
   // const res = await embed({
   //   ...transformersProvider.embed('Xenova/nomic-embed-text-v1'),
   //   input: message,
@@ -1206,12 +1180,9 @@ chatHookCleanups.push(onAssistantResponseEnd(async (_message, context) => {
   // await db.value?.execute(`INSERT INTO memory_test (vec) VALUES (${JSON.stringify(res.embedding)});`)
 }))
 
-// Mid-session provider / voice / model swaps would otherwise keep feeding
-// tokens to the OLD adapter (segmenter for the new provider, or stale ws
-// for the streaming provider). Cancel the active session so the next LLM
-// token after the swap falls through `currentSession?.` cleanly (silent
-// drop is acceptable — we don't try to fork-replay text into a new
-// adapter with potentially different voice/model).
+// A provider, voice or model change in a session cancels the active session.
+// Otherwise tokens keep going to the old adapter. Tokens after the change are dropped
+// through `currentSession?.`, and the text is not replayed into a new adapter.
 watch(
   [activeSpeechProvider, () => activeSpeechVoice.value?.id, activeSpeechModel],
   ([provider, voiceId, model], [prevProvider, prevVoiceId, prevModel]) => {

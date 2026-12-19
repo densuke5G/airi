@@ -5,6 +5,12 @@ import type { TextSegment, TextToken } from '../types'
 import { readGraphemeClusters } from 'clustr'
 
 import { createPushStream } from '../stream'
+import {
+  findIncompleteSpeechTagStart,
+  openScopedSpeechTags,
+  removeEmptyScopedSpeechTags,
+  removeSpeechTags,
+} from './speech-tags'
 
 export const TTS_FLUSH_INSTRUCTION = '\u200B'
 export const TTS_SPECIAL_TOKEN = '\u2063'
@@ -14,6 +20,19 @@ const regexpAnySingleDigit = /\d/
 const keptPunctuations = new Set('?？!！')
 const hardPunctuations = new Set('.。?？!！…⋯～~\n\t\r')
 const softPunctuations = new Set(',，、–—:：;；《》「」')
+
+/**
+ * How long a sentence group waits for the text that follows it before it goes to synthesis.
+ *
+ * A tag after the last sentence of a response, such as `[long breathy sigh]`, has no speech of its own.
+ * It must join the group before it. A model streams its next token well inside this time.
+ * A group never waits longer than this for one more grapheme.
+ */
+const TRAILING_TAG_WAIT_MS = 250
+const TIMED_OUT = Symbol('timed-out')
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+type GraphemeReader = ReturnType<typeof readGraphemeClusters>
 
 export interface TtsInputChunk {
   text: string
@@ -31,6 +50,10 @@ export interface TtsInputChunkOptions {
   /**
    * Group complete sentences before synthesis. Only sentence boundaries can split text.
    * Short final text is emitted when input closes. Special markers follow their speech chunk.
+   *
+   * Speech tags of Irodori-TTS v5 stay valid in each group. Tag characters do not count towards
+   * `minChars` and `maxChars`. A scoped tag that is open at a split closes at the end of the group
+   * and opens again at the start of the next group. Text that holds only tags joins the group before it.
    * @default undefined
    */
   sentenceChunking?: {
@@ -112,53 +135,7 @@ export async function* chunkTtsInput(
   }
 
   if (options?.sentenceChunking) {
-    const limits = options.sentenceChunking
-    const sentenceEndings = new Set('。！？.!?\n\r')
-    let text = ''
-    let characters = 0
-    let sentences = 0
-    let specialCount = 0
-    let previousWasEnding = false
-    for await (const value of iterator) {
-      if (value === TTS_SPECIAL_TOKEN) {
-        specialCount++
-        continue
-      }
-      if (value === TTS_FLUSH_INSTRUCTION)
-        continue
-
-      text += value
-      if (value.trim())
-        characters++
-      const ending = sentenceEndings.has(value) || value === '\r\n'
-      if (ending && !previousWasEnding)
-        sentences++
-      previousWasEnding = ending
-
-      if (ending && characters >= limits.minChars && (sentences >= limits.sentences || characters >= limits.maxChars)) {
-        yield {
-          text: text.trim(),
-          words: [...segmenter.segment(text)].filter(word => word.isWordLike).length,
-          reason: 'hard',
-        }
-        for (let index = 0; index < specialCount; index++)
-          yield { text: '', words: 0, reason: 'special' }
-        text = ''
-        characters = 0
-        sentences = 0
-        specialCount = 0
-      }
-    }
-    text = text.trim()
-    if (text) {
-      yield {
-        text,
-        words: [...segmenter.segment(text)].filter(word => word.isWordLike).length,
-        reason: 'flush',
-      }
-    }
-    for (let index = 0; index < specialCount; index++)
-      yield { text: '', words: 0, reason: 'special' }
+    yield* chunkSentenceGroups(iterator, options.sentenceChunking, segmenter)
     return
   }
 
@@ -306,6 +283,151 @@ export async function* chunkTtsInput(
   }
 }
 
+/**
+ * Counts the characters that a speaker can say: the non-blank graphemes of text without its tags.
+ * An unfinished tag at the end can still become a tag, so it does not count yet.
+ */
+function countSpokenCharacters(text: string): number {
+  const complete = text.slice(0, findIncompleteSpeechTagStart(text))
+  let count = 0
+  for (const { segment } of graphemeSegmenter.segment(removeSpeechTags(complete))) {
+    if (segment.trim())
+      count++
+  }
+  return count
+}
+
+/** Closes the scoped tags that a group leaves open, and drops the scopes that enclose nothing. */
+function finishSpeechGroup(raw: string): string {
+  const closers = openScopedSpeechTags(raw).reverse().map(name => `</${name}>`).join('')
+  return removeEmptyScopedSpeechTags(raw.trim() + closers).trim()
+}
+
+async function waitFor<T>(promise: Promise<T>, milliseconds: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(resolve, milliseconds, TIMED_OUT)
+      }),
+    ])
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Groups sentences for engines that speak a whole group in one request.
+ *
+ * State model: `text` is the raw text of the group that is still open. `closed` is the group that has reached
+ * its limit and waits for the next speech. A group can only close at a sentence ending, and it goes to the
+ * consumer once a speakable character follows or the wait runs out. If only tags follow, they join `closed`.
+ * The wait is 250 ms from the moment the group closed. Characters that arrive during the wait do not extend it.
+ */
+async function* chunkSentenceGroups(
+  iterator: GraphemeReader,
+  limits: NonNullable<TtsInputChunkOptions['sentenceChunking']>,
+  wordSegmenter: Intl.Segmenter,
+): AsyncGenerator<TtsInputChunk, void, unknown> {
+  const sentenceEndings = new Set('。！？.!?\n\r')
+  const wordsOf = (chunkText: string) => [...wordSegmenter.segment(removeSpeechTags(chunkText))].filter(word => word.isWordLike).length
+
+  let text = ''
+  let sentences = 0
+  let specialCount = 0
+  let previousWasEnding = false
+  // Opening tags for the scopes that the previous group left open. The open group starts with them.
+  let reopening = ''
+  let closed: { text: string, specialCount: number, reason: TtsInputChunk['reason'], deadline: number } | undefined
+  let pending: Promise<IteratorResult<string, void>> | undefined
+
+  function* releaseClosed(): Generator<TtsInputChunk, void, unknown> {
+    const group = closed!
+    closed = undefined
+    const chunkText = finishSpeechGroup(group.text)
+    if (chunkText)
+      yield { text: chunkText, words: wordsOf(chunkText), reason: group.reason }
+    for (let index = 0; index < group.specialCount; index++)
+      yield { text: '', words: 0, reason: 'special' }
+  }
+
+  while (true) {
+    pending ??= iterator.next()
+    // The wait counts from the moment the group closed. Text that arrives later does not extend it.
+    const remaining = closed ? closed.deadline - performance.now() : Number.POSITIVE_INFINITY
+    if (remaining <= 0) {
+      yield* releaseClosed()
+      continue
+    }
+    const result = closed ? await waitFor(pending, remaining) : await pending
+    if (result === TIMED_OUT) {
+      yield* releaseClosed()
+      continue
+    }
+    pending = undefined
+    if (result.done)
+      break
+
+    const value = result.value
+    if (value === TTS_SPECIAL_TOKEN) {
+      specialCount++
+      continue
+    }
+    if (value === TTS_FLUSH_INSTRUCTION)
+      continue
+
+    text += value
+    const ending = sentenceEndings.has(value) || value === '\r\n'
+    if (ending && !previousWasEnding)
+      sentences++
+    previousWasEnding = ending
+
+    if (!closed && !ending)
+      continue
+
+    const spoken = countSpokenCharacters(text)
+    if (closed && spoken > 0)
+      yield* releaseClosed()
+
+    if (ending && spoken >= limits.minChars && (sentences >= limits.sentences || spoken >= limits.maxChars)) {
+      const open = openScopedSpeechTags(text)
+      if (closed) {
+        // Only possible when minChars is 0. This text has no speech, so it belongs to the closed group.
+        closed.text += text.slice(reopening.length)
+        closed.specialCount += specialCount
+      }
+      else {
+        closed = { text, specialCount, reason: 'hard', deadline: performance.now() + TRAILING_TAG_WAIT_MS }
+      }
+      reopening = open.map(name => `<${name}>`).join('')
+      text = reopening
+      sentences = 0
+      specialCount = 0
+    }
+  }
+
+  if (closed) {
+    if (countSpokenCharacters(text) === 0) {
+      const trailing = text.slice(reopening.length)
+      if (trailing.trim())
+        closed.reason = 'flush'
+      closed.text += trailing
+      closed.specialCount += specialCount
+      text = ''
+      specialCount = 0
+    }
+    yield* releaseClosed()
+  }
+
+  const finalText = finishSpeechGroup(text)
+  if (finalText)
+    yield { text: finalText, words: wordsOf(finalText), reason: 'flush' }
+  for (let index = 0; index < specialCount; index++)
+    yield { text: '', words: 0, reason: 'special' }
+}
+
 export async function chunkEmitter(
   reader: ReaderLike,
   pendingSpecials: string[],
@@ -350,7 +472,6 @@ const BRACKET_MAP: Record<string, string> = {
 
 const OPENERS = Object.keys(BRACKET_MAP)
 const CLOSERS = Object.values(BRACKET_MAP)
-const isUnicodeLetter = (char: string) => /\p{L}/u.test(char)
 
 const NARRATIVE_KEYWORDS = [
   'laugh',
@@ -384,7 +505,7 @@ export function isProbablyAngleTag(index: number, text: string): boolean {
   if (nextChar && /[0-9\s=]/.test(nextChar))
     return false
 
-  if (prevChar && (isUnicodeLetter(prevChar) || /\d/.test(prevChar))) {
+  if (prevChar && (/\p{L}/u.test(prevChar) || /\d/.test(prevChar))) {
     // fix: check whether remainder is piefix with any keywords, or contains the whole keyword
     const isLikelyNarrative = NARRATIVE_KEYWORDS.some(kw =>
       (remainder.length > 1 && kw.startsWith(remainder)) || remainder.startsWith(kw),

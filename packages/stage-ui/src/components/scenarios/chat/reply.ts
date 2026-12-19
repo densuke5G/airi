@@ -1,5 +1,7 @@
 import type { ChatHistoryItem } from '../../../types/chat'
 
+import { stripSpeechTags } from '@proj-airi/pipelines-audio'
+
 import { getChatHistoryItemCopyText } from './utils'
 
 /** Keeps the composer preview readable without changing the selected message. */
@@ -28,9 +30,13 @@ export function normalizeChatReplyPreview(text: string): string {
   return `${normalized.slice(0, REPLY_PREVIEW_CHARACTER_LIMIT - 1).trimEnd()}…`
 }
 
-/** Returns the text shown in the composer for a selected reply target. */
-export function getChatReplyPreview(target: ChatHistoryReplyPayload): string {
-  return normalizeChatReplyPreview(getChatHistoryItemCopyText(target.message))
+/**
+ * Returns the text shown in the composer for a selected reply target.
+ * Pass `hideSpeechTags` when Irodori-TTS speaks, so the preview does not show its speech tags.
+ */
+export function getChatReplyPreview(target: ChatHistoryReplyPayload, hideSpeechTags = false): string {
+  const text = getChatHistoryItemCopyText(target.message)
+  return normalizeChatReplyPreview(hideSpeechTags ? stripSpeechTags(text) : text)
 }
 
 /** Returns true when a history message is the selected reply target. */

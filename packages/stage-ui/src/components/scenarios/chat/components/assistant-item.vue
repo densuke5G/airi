@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { ToolCallRerunRequest } from '../../../../stores/tool-call-rerun'
-import type { ChatAssistantMessage, ChatHistoryItem, ChatSlices, ChatSlicesText, ChatSlicesToolCallResult } from '../../../../types/chat'
+import type { ChatAssistantMessage, ChatHistoryItem, ChatSlices, ChatSlicesText } from '../../../../types/chat'
 import type { ChatHistoryReplyPayload } from '../reply'
 import type { ChatToolCallRendererRegistry } from './tool-call-renderer'
 
+import { stripSpeechTags } from '@proj-airi/pipelines-audio'
 import { isStageCapacitor, isStageWeb } from '@proj-airi/stage-shared'
 import { computed, nextTick, watch } from 'vue'
 
@@ -13,6 +14,7 @@ import ChatResponsePart from './response-part.vue'
 import ChatSticker from './sticker.vue'
 import ChatToolCallBlock from './tool-call-block.vue'
 
+import { useIrodoriSpeechWhenAvailable } from '../../../../composables/use-irodori-speech'
 import { getOptionalMemoryConnection } from '../../../../services/memory/connection'
 import { MarkdownRenderer } from '../../../markdown'
 import { getChatHistoryItemCopyText } from '../utils'
@@ -80,10 +82,6 @@ const toolResultBySlice = computed(() => {
   return createToolCallResultLookup(resolvedSlices.value, props.message.tool_results)
 })
 
-function getToolCallResult(sliceIndex: number): ChatSlicesToolCallResult | undefined {
-  return toolResultBySlice.value.get(sliceIndex)
-}
-
 const invocationBySlice = computed(() => {
   const invocations = props.message.generationTranscript?.rounds.flatMap(round => round.toolInvocations)
   const occurrences = new Map<string, number>()
@@ -132,7 +130,13 @@ const boxClasses = computed(() => {
       : 'bg-primary-50/80 dark:bg-primary-950/75',
   ]
 })
-const copyText = computed(() => getChatHistoryItemCopyText(props.message as ChatHistoryItem))
+// Speech tags of Irodori-TTS are for the voice. Hide them from the text that people read.
+// The stored message keeps them, so the model still sees them in the history.
+const usesIrodori = useIrodoriSpeechWhenAvailable()
+const copyText = computed(() => {
+  const text = getChatHistoryItemCopyText(props.message as ChatHistoryItem)
+  return usesIrodori.value ? stripSpeechTags(text) : text
+})
 </script>
 
 <template>
@@ -175,14 +179,14 @@ const copyText = computed(() => getChatHistoryItemCopyText(props.message as Chat
                 :tool-call-id="slice.toolCall.toolCallId"
                 :tool-name="slice.toolCall.toolName"
                 :args="slice.toolCall.args"
-                :state="resolveToolCallBlockState(getToolCallResult(sliceIndex))"
-                :result="getToolCallResult(sliceIndex)?.result"
+                :state="resolveToolCallBlockState(toolResultBySlice.get(sliceIndex))"
+                :result="toolResultBySlice.get(sliceIndex)?.result"
                 @tool-call-rerun="emitToolCallRerun(sliceIndex, $event)"
               />
               <template v-else-if="slice.type === 'tool-call-result'" />
               <ChatSticker v-else-if="slice.type === 'sticker'" :sticker-id="slice.stickerId" />
               <template v-else-if="slice.type === 'text'">
-                <MarkdownRenderer :content="slice.text" />
+                <MarkdownRenderer :content="usesIrodori ? stripSpeechTags(slice.text) : slice.text" />
               </template>
             </template>
           </div>

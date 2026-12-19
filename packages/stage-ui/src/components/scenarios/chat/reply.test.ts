@@ -2,9 +2,22 @@ import type { ChatHistoryReplyPayload } from './reply'
 
 import { describe, expect, it } from 'vitest'
 
-import { isChatReplyTargetMessage, normalizeChatReplyPreview } from './reply'
+import { getChatReplyPreview, isChatReplyTargetMessage, normalizeChatReplyPreview } from './reply'
 
 describe('chat reply composition', () => {
+  const taggedTarget: ChatHistoryReplyPayload = {
+    label: 'AIRI',
+    message: { role: 'assistant', content: '[cheerful] こんにちは <whisper>ひみつ</whisper> [pause]. [docs](https://example.com)', slices: [], tool_results: [] },
+  }
+
+  it('keeps speech tags in the reply preview unless the caller hides them', () => {
+    expect(getChatReplyPreview(taggedTarget)).toBe('[cheerful] こんにちは <whisper>ひみつ</whisper> [pause]. [docs](https://example.com)')
+  })
+
+  it('hides speech tags from the reply preview when asked', () => {
+    expect(getChatReplyPreview(taggedTarget, true)).toBe('こんにちは ひみつ. [docs](https://example.com)')
+  })
+
   it('normalizes a multi-line message for the compact reply preview', () => {
     expect(normalizeChatReplyPreview('  First line\n\nSecond   line  ')).toBe('First line Second line')
   })

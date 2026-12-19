@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { createStreamingCategorizer } from './response-categoriser'
+import { useLlmmarkerParser } from './llm-marker-parser'
+import { categorizeResponse, createStreamingCategorizer } from './response-categoriser'
 
 describe('createStreamingCategorizer', () => {
   it('should handle pure speech without tags', () => {
@@ -347,5 +348,176 @@ describe('createStreamingCategorizer', () => {
 
     const result = categorizer.end()
     expect(result.speech).toBe('Hello world!')
+  })
+})
+
+describe('speech tags of Irodori-TTS', () => {
+  const scopedTagNames = ['soft', 'whisper', 'slow', 'fast', 'forceful', 'emphasis', 'stress']
+
+  /**
+   * Feeds chunks like the orchestrator does and joins what it sends on to speech and to the chat.
+   */
+  function streamSpeech(chunks: string[]) {
+    const categorizer = createStreamingCategorizer()
+    let position = 0
+    let speech = ''
+    for (const chunk of chunks) {
+      categorizer.consume(chunk)
+      speech += categorizer.filterToSpeech(chunk, position)
+      position += chunk.length
+    }
+    return { speech, final: categorizer.end() }
+  }
+
+  it.each(scopedTagNames)('keeps the words inside <%s> as speech', (name) => {
+    const text = `Hello <${name}>dear friend</${name}> and goodbye`
+
+    const result = categorizeResponse(text)
+
+    expect(result.speech).toBe(text)
+    expect(result.reasoning).toBe('')
+    expect(result.segments).toEqual([])
+    expect(streamSpeech([text]).speech).toBe(text)
+  })
+
+  it('does not take a scoped tag for reasoning without regard to letter case', () => {
+    const text = '<Whisper>dear</Whisper> <EMPHASIS>friend</EMPHASIS>'
+
+    expect(categorizeResponse(text).speech).toBe(text)
+    expect(categorizeResponse(text).reasoning).toBe('')
+    expect(streamSpeech([text]).speech).toBe(text)
+  })
+
+  it('keeps nested scoped tags as speech', () => {
+    const text = '<soft><slow>good night</slow></soft>'
+
+    expect(categorizeResponse(text).speech).toBe(text)
+    expect(streamSpeech([text]).speech).toBe(text)
+  })
+
+  it('keeps a scoped tag that has no closing tag as speech while it streams', () => {
+    const first = streamSpeech(['Hello <whisper>this is a secret'])
+    expect(first.speech).toBe('Hello <whisper>this is a secret')
+
+    const second = streamSpeech(['Hello <whisper>this is', ' a secret and more'])
+    expect(second.speech).toBe('Hello <whisper>this is a secret and more')
+    expect(second.final.speech).toBe('Hello <whisper>this is a secret and more')
+  })
+
+  it.each([1, 2, 3, 5, 7, 11, 64])('sends the same speech to TTS and to the end result when chunks hold %i characters', async (size) => {
+    const text = '[cheerful] Hello <whisper>quiet <slow>words</slow></whisper> and <FAST>quick</FAST> [pause] end'
+    const categorizer = createStreamingCategorizer()
+    let position = 0
+    let streamed = ''
+    const parser = useLlmmarkerParser({
+      onLiteral: (literal) => {
+        categorizer.consume(literal)
+        streamed += categorizer.filterToSpeech(literal, position)
+        position += literal.length
+      },
+    })
+
+    for (let index = 0; index < text.length; index += size)
+      await parser.consume(text.slice(index, index + size))
+    await parser.end()
+
+    const final = categorizer.end()
+    expect(streamed).toBe(text)
+    expect(final.speech).toBe(streamed)
+    expect(final.reasoning).toBe('')
+  })
+
+  it.each([
+    ['blanks before the closing bracket', 'Hello <whisper >secret</whisper > and more words'],
+    ['an upper case name and a line break', 'Hello <Whisper\n>secret</WHISPER\n> and more words'],
+  ])('keeps the words around and inside a scoped tag with %s as speech', async (_name, text) => {
+    expect(categorizeResponse(text).speech).toBe(text)
+    expect(categorizeResponse(text).reasoning).toBe('')
+
+    for (const size of [1, 4, text.length]) {
+      const categorizer = createStreamingCategorizer()
+      let position = 0
+      let streamed = ''
+      const parser = useLlmmarkerParser({
+        onLiteral: (literal) => {
+          categorizer.consume(literal)
+          streamed += categorizer.filterToSpeech(literal, position)
+          position += literal.length
+        },
+      })
+      for (let index = 0; index < text.length; index += size)
+        await parser.consume(text.slice(index, index + size))
+      await parser.end()
+
+      expect(streamed).toBe(text)
+      expect(categorizer.end().speech).toBe(text)
+    }
+  })
+
+  it('keeps <think> as reasoning next to scoped tags', () => {
+    const text = '<think>plan the reply</think><whisper>secret</whisper>'
+
+    const result = categorizeResponse(text)
+
+    expect(result.reasoning).toBe('plan the reply')
+    expect(result.speech).toBe('<whisper>secret</whisper>')
+    expect(result.segments).toHaveLength(1)
+    expect(result.segments[0].tagName).toBe('think')
+  })
+
+  it('keeps a scoped tag inside <think> in the reasoning text', () => {
+    const result = categorizeResponse('<think>maybe <whisper>x</whisper></think>spoken')
+
+    expect(result.speech).toBe('spoken')
+    expect(result.reasoning).toBe('maybe <whisper>x</whisper>')
+  })
+
+  it('filters <think> out of the stream when it sits inside a scoped tag', () => {
+    const chunks = ['<whisper>before ', '<think>', 'hidden', '</think>', ' after</whisper>']
+
+    const { speech } = streamSpeech(chunks)
+
+    expect(speech).toBe('<whisper>before  after</whisper>')
+  })
+
+  it('sends a tag whole to speech when the model streams it one character at a time', async () => {
+    const text = '[cheerful, animated] Hello <whisper>quiet words</whisper> [soft breathy giggle] bye'
+    const categorizer = createStreamingCategorizer()
+    const literals: string[] = []
+    let position = 0
+    let speech = ''
+    const parser = useLlmmarkerParser({
+      onLiteral: (literal) => {
+        categorizer.consume(literal)
+        literals.push(literal)
+        speech += categorizer.filterToSpeech(literal, position)
+        position += literal.length
+      },
+    })
+
+    for (const character of text)
+      await parser.consume(character)
+    await parser.end()
+
+    expect(speech).toBe(text)
+    for (const literal of literals) {
+      expect(literal.match(/</g) ?? []).toHaveLength((literal.match(/>/g) ?? []).length)
+      expect(literal.match(/\[/g) ?? []).toHaveLength((literal.match(/\]/g) ?? []).length)
+    }
+    expect(categorizer.end().speech).toBe(speech)
+  })
+
+  it('does not take a free-form tag for reasoning', () => {
+    const text = '[soft breathy giggle] Hello [pause] world'
+
+    expect(categorizeResponse(text).speech).toBe(text)
+    expect(streamSpeech([text]).speech).toBe(text)
+  })
+
+  it('keeps other unknown tags as reasoning', () => {
+    const result = categorizeResponse('Hello <thought>hmm</thought> there')
+
+    expect(result.speech).toBe('Hello there')
+    expect(result.reasoning).toBe('hmm')
   })
 })

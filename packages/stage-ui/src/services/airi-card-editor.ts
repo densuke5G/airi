@@ -22,7 +22,7 @@ export type AiriCardDraftValidationError = 'name' | 'version' | 'invalid_artistr
 interface AiriCardEditorModules {
   consciousness: AiriExtension['modules']['consciousness']
   vision: AiriExtension['modules']['vision']
-  speech: Pick<AiriExtension['modules']['speech'], 'provider' | 'model' | 'voice_id'>
+  speech: Pick<AiriExtension['modules']['speech'], 'provider' | 'model' | 'voice_id' | 'style_caption'>
   displayModelId?: string
   artistry: Pick<
     NonNullable<AiriExtension['modules']['artistry']>,
@@ -60,6 +60,7 @@ export function getAiriCardEditorModuleSettings(
       provider: getModuleString(modules?.speech, 'provider'),
       model: getModuleString(modules?.speech, 'model'),
       voice_id: getModuleString(modules?.speech, 'voice_id'),
+      style_caption: getModuleString(modules?.speech, 'style_caption'),
     },
     displayModelId: getModuleString(modules, 'displayModelId'),
   }
@@ -157,6 +158,14 @@ export function applyAiriCardEditorModules(
     ? card.extensions.airi
     : undefined
 
+  const speech = {
+    ...existing?.modules.speech,
+    ...edited.speech,
+  }
+  // A blank Style caption means the card has none, so the key is removed instead of saved empty.
+  if (!speech.style_caption?.trim())
+    delete speech.style_caption
+
   return {
     ...card,
     extensions: {
@@ -166,10 +175,7 @@ export function applyAiriCardEditorModules(
         modules: {
           ...existing?.modules,
           ...edited,
-          speech: {
-            ...existing?.modules.speech,
-            ...edited.speech,
-          },
+          speech,
           artistry: {
             ...existing?.modules.artistry,
             ...edited.artistry,

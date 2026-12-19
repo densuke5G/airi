@@ -61,6 +61,51 @@ describe('airi card package import/export', () => {
     expect(airiFrom(imported).modules.displayModelId).toBe('display-model-imported')
   })
 
+  it('keeps the Style caption through export and import', async () => {
+    const displayModelsStore = useDisplayModelsStore()
+    mockAddDisplayModel(displayModelsStore)
+    const card = createCard()
+    card.extensions.airi.modules.displayModelId = undefined
+    card.extensions.airi.modules.speech.style_caption = '落ち着いた女性の声で、ゆっくり話す。'
+
+    const exported = await exportAiriCardPackage({ card, displayModelsStore })
+    const zip = await JSZip.loadAsync(await exported.arrayBuffer())
+    const imported = await importAiriCardPackage({ file: new File([exported], 'card.zip'), displayModelsStore })
+
+    expect(airiFrom(await readJson<ccv3.CharacterCardV3>(zip, 'card.json')).modules.speech.style_caption).toBe('落ち着いた女性の声で、ゆっくり話す。')
+    expect(airiFrom(imported).modules.speech.style_caption).toBe('落ち着いた女性の声で、ゆっくり話す。')
+  })
+
+  it('imports a package without a Style caption and leaves the key out', async () => {
+    const displayModelsStore = useDisplayModelsStore()
+    mockAddDisplayModel(displayModelsStore)
+    const card = createCard()
+    card.extensions.airi.modules.displayModelId = undefined
+
+    const imported = await importAiriCardPackage({
+      file: new File([await exportAiriCardPackage({ card, displayModelsStore })], 'card.zip'),
+      displayModelsStore,
+    })
+
+    expect(airiFrom(imported).modules.speech).not.toHaveProperty('style_caption')
+  })
+
+  it.each([
+    ['a blank string', '   '],
+    ['an empty string', ''],
+    ['a number', 7],
+    ['an object', { text: 'calm' }],
+  ])('does not import a Style caption that is %s', async (_name, value) => {
+    const displayModelsStore = useDisplayModelsStore()
+    const card = createCard('preset-live2d-1')
+    Object.assign(card.extensions.airi.modules.speech, { style_caption: value })
+    const source = exportToJSON(card)
+
+    const imported = await importAiriCardPackage({ file: await packageFile(source), displayModelsStore })
+
+    expect(airiFrom(imported).modules.speech).not.toHaveProperty('style_caption')
+  })
+
   it('applies the share-field whitelist to externally edited package JSON', async () => {
     const displayModelsStore = useDisplayModelsStore()
     const source = exportToJSON(createCard('preset-live2d-1'))
