@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { MemoryCommand, MemoryProfile, MemorySnapshot } from '../../../../services/memory/contracts'
+import type { WebMemoryCredentialSnapshot } from '../../../../services/memory/web-credentials'
 
 import { errorMessageFrom } from '@moeru/std'
 import { BasicButton, FieldCheckbox, FieldInput, FieldSelect } from '@proj-airi/ui'
@@ -10,6 +11,7 @@ import DesktopMemorySettingsPanel from './desktop-memory-settings-panel.vue'
 
 import { connectMemoryToken } from '../../../../services/memory/connection'
 import { desktopMemorySettingsFacade } from '../../../../services/memory/desktop-settings'
+import { webMemoryCredentialFacade } from '../../../../services/memory/web-credentials'
 import { useChatSessionStore } from '../../../../stores/chat/session-store'
 import { useAiriCardStore } from '../../../../stores/modules/airi-card'
 import { useConsciousnessStore } from '../../../../stores/modules/consciousness'
@@ -19,6 +21,8 @@ const props = defineProps<{ mode: 'short-term' | 'long-term' }>()
 const { t, te } = useI18n()
 const memory = useMemoryStore()
 const desktopFacade = desktopMemorySettingsFacade
+const webCredentials = webMemoryCredentialFacade
+const webCredentialSnapshot = ref<WebMemoryCredentialSnapshot | null>(null)
 const cards = useAiriCardStore()
 const consciousness = useConsciousnessStore()
 const sessions = useChatSessionStore()
@@ -101,11 +105,32 @@ const errorText = computed(() => translatedReason(error.value ?? memory.error))
 onMounted(async () => {
   try {
     await memory.refresh()
+    await refreshWebCredentials()
   }
   catch (cause) {
     error.value = errorMessageFrom(cause) ?? 'memory.connection_failed'
   }
 })
+
+async function refreshWebCredentials() {
+  webCredentialSnapshot.value = webCredentials.value ? await webCredentials.value.snapshot() : null
+}
+
+async function configureWebCredentials(rememberToken: boolean) {
+  if (!webCredentials.value)
+    return
+  pending.value = true
+  error.value = null
+  try {
+    webCredentialSnapshot.value = await webCredentials.value.configure(rememberToken)
+  }
+  catch (cause) {
+    error.value = errorMessageFrom(cause) ?? 'memory.credential_store_unavailable'
+  }
+  finally {
+    pending.value = false
+  }
+}
 
 async function run(command: Exclude<MemoryCommand, { kind: 'connect' }>) {
   pending.value = true
@@ -132,6 +157,7 @@ async function connect() {
     error.value = null
     await connectMemoryToken(secret)
     await memory.refresh()
+    await refreshWebCredentials()
   }
   catch (cause) {
     error.value = errorMessageFrom(cause) ?? 'memory.connection_failed'
@@ -245,6 +271,19 @@ async function bindModel() {
         <p :class="['text-xs text-neutral-500', 'dark:text-neutral-400']">
           {{ t('settings.pages.memory-panel.replacement') }}
         </p>
+        <template v-if="webCredentials && webCredentialSnapshot">
+          <FieldCheckbox
+            :model-value="webCredentialSnapshot.rememberToken"
+            :label="t('settings.pages.memory-panel.web.remember-token')"
+            :disabled="busy || !webCredentialSnapshot.credentialAvailable"
+            @update:model-value="configureWebCredentials($event)"
+          />
+          <p role="status" :class="['text-xs text-neutral-500', 'dark:text-neutral-400']">
+            {{ webCredentialSnapshot.rememberToken && !webCredentialSnapshot.credentialSaved
+              ? t('settings.pages.memory-panel.web.fresh-token-required')
+              : t('settings.pages.memory-panel.web.remember-token-note') }}
+          </p>
+        </template>
         <FieldCheckbox v-model="profile.enabled" :label="t('settings.pages.memory-panel.enabled')" />
         <p role="status" :class="['text-sm']">
           {{ t('settings.pages.memory-panel.status-label') }}: {{ statusText }}

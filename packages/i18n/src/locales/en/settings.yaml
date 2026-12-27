@@ -298,6 +298,8 @@ pages:
       new_session_required: 'Start a new conversation to keep memory and ordinary history separate.'
       stop_unconfirmed: 'The previous output has not stopped yet. Restore its window before reconnecting.'
       capability_missing: 'The connected server or app does not support the required memory features.'
+      credential_store_unavailable: 'This browser cannot store the token. Enter it each time you open AIRI.'
+      credential_store_invalid: 'The saved token could not be used. Connect with the token again.'
       owner_lost: 'The conversation window changed. Reconnect from the active window.'
       deadline_exceeded: 'Memory preparation timed out. Try again.'
       store_changed: 'The memory store changed. Verify the connection again.'
@@ -384,6 +386,10 @@ pages:
     management-unavailable: Memory editing, forgetting, and import or export management are not available here.
     entry-description: Choose the short-term or long-term memory settings page.
     error: The memory action failed. Check the connection and try again.
+    web:
+      remember-token: Encrypt and remember the connection token on this device
+      remember-token-note: Use this only on your own device. The token stays in this browser until you turn the option off.
+      fresh-token-required: Connect with the token once more to save it on this device.
     desktop:
       title: Desktop service options
       description: These options apply only to this desktop installation. They start or connect to Metrodoros after both memory hosts are ready.
