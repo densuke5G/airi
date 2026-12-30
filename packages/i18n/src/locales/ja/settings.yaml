@@ -216,6 +216,8 @@ pages:
       new_session_required: '記憶と通常の履歴を分けるため、新しい会話を開始してください。'
       stop_unconfirmed: '前の出力の停止を確認できません。出力元のウィンドウを復旧してから再接続してください。'
       capability_missing: '接続したサーバーまたはアプリが必要な記憶機能に対応していません。'
+      credential_store_unavailable: 'このブラウザーではトークンを保存できません。開くたびに入力してください。'
+      credential_store_invalid: '保存したトークンを使えませんでした。もう一度トークンで接続してください。'
       owner_lost: '会話ウィンドウが切り替わりました。現在のウィンドウから再接続してください。'
       deadline_exceeded: '記憶の準備が時間切れになりました。再試行してください。'
       store_changed: '記憶ストアが変更されました。接続を再確認してください。'
@@ -302,6 +304,10 @@ pages:
     management-unavailable: 記憶の編集、忘却、インポート、エクスポートの管理機能はここでは利用できません。
     entry-description: 短期記憶または長期記憶の設定ページを選択してください。
     error: 記憶の操作に失敗しました。接続を確認して再試行してください。
+    web:
+      remember-token: 接続トークンを暗号化してこの端末に保存
+      remember-token-note: 自分の端末でだけ使ってください。オフにするまで、トークンはこのブラウザーに残ります。
+      fresh-token-required: この端末に保存するには、もう一度トークンで接続してください。
     desktop:
       title: デスクトップのサービス設定
       description: この設定はこのデスクトップ環境だけに適用されます。両方の記憶ホストの準備後にMetrodorosを起動または接続します。
