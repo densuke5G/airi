@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { memoryRegisterHost, memoryUnregisterHost } from '../../../../shared/eventa/metrodoros'
+import { memoryCommand, memoryRegisterHost, memoryUnregisterHost } from '../../../../shared/eventa/metrodoros'
 import { createI18n } from '../../../libs/i18n'
 import { createDefaultDesktopSettings } from './desktop-startup'
 import { setupMetrodorosService } from './index'
@@ -56,6 +56,7 @@ afterEach(async () => {
   await stop?.()
   stop = undefined
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   boundary.handlers.clear()
   boundary.windows = []
   boundary.start.mockReset()
@@ -80,7 +81,7 @@ async function setup(autoStart = true, endpoint = 'http://127.0.0.1:47831') {
     },
   } }
   const { ipcMain } = await import('electron')
-  await setupMetrodorosService({ lifecycle, ipcMain, i18n: createI18n({ locale: 'en', messages: { en: {} } }), startConversation: vi.fn(async () => {}) })
+  return await setupMetrodorosService({ lifecycle, ipcMain, i18n: createI18n({ locale: 'en', messages: { en: {} } }), startConversation: vi.fn(async () => {}) })
 }
 
 async function host(windowId: number, role: 'conversation' | 'speech', registered = true) {
@@ -156,5 +157,41 @@ describe('desktop recovery after sleep', () => {
     powerMonitor.emit('suspend')
     powerMonitor.emit('resume')
     expect(boundary.start).not.toHaveBeenCalled()
+  })
+})
+
+describe('bridge authentication after a reconnect', () => {
+  // ROOT CAUSE: Only the connect command published the token. After a failed connect, refresh restored
+  // memory but left the Muse bridge without a stream, so Muse saw AIRI as offline.
+  it('publishes the token when refresh connects after a failed attempt', async () => {
+    const generation = '10000000-0000-4000-8000-000000000001'
+    let reachable = false
+    vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (input) => {
+      if (!reachable)
+        throw new TypeError('fetch failed')
+      switch (new URL(String(input)).pathname) {
+        case '/v1/airi/connection': return Response.json({ user_id: generation, client_id: '20000000-0000-4000-8000-000000000002', store_generation: generation })
+        case '/v1/airi/capabilities': return Response.json({ protocol_version: 1, conversation_profile: true, output_gate: true, change_notifications: true })
+        case '/v1/changes': return Response.json({ items: [], next_cursor: 'cursor-1', store_generation: generation, safety_epoch: 0, reset_required: true })
+        case '/v1/changes/ack': return Response.json({ applied_sequence: 0, applied_safety_epoch: 0, reset_required: false })
+        default: return Response.json({ items: [], next_cursor: null })
+      }
+    }))
+    const endpoint = 'https://bridge.example.com'
+    const service = await setup(false, endpoint)
+    const states: unknown[] = []
+    service.subscribeBridgeAuth(state => states.push(state))
+    await host(1, 'conversation')
+    await host(1, 'speech')
+    const command = boundary.handlers.get(1)?.get(memoryCommand)
+    if (!command)
+      throw new Error('Missing memory command handler')
+
+    await expect(command({ kind: 'connect', token: 'test-token' })).rejects.toThrow('memory.')
+    expect(states).not.toContainEqual(expect.objectContaining({ connected: true }))
+
+    reachable = true
+    await expect(command({ kind: 'refresh' })).resolves.toMatchObject({ connected: true })
+    expect(states.at(-1)).toEqual({ connected: true, endpoint, token: 'test-token', cardBindings: [] })
   })
 })

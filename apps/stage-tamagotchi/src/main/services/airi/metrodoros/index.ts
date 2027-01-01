@@ -315,17 +315,11 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
             return
           if (!connected.connected)
             throw new Error(connected.reason ? `memory.${connected.reason}` : 'memory.connection_failed')
-          bridgeAuthToken = stored.token
-          emitBridgeAuthState({
-            connected: true,
-            endpoint: stored.endpoint,
-            token: stored.token,
-            cardBindings: connected.profile.cardBindings,
-          })
           desktopSettings = { ...desktopSettings, needsRegistration: false }
           desktopError = null
           publishDesktopSettings()
         },
+        isConnected: async () => (await getOwner().command({ kind: 'snapshot' })).connected,
       }, controller.signal)
     })()
     automaticTask = run
@@ -574,16 +568,7 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
     memoryEndpoint = snapshot.profile.endpoint
     if (command.kind === 'save' && snapshot.profile.enabled)
       automaticConnectionSuppressed = false
-    if (command.kind === 'connect' && snapshot.connected) {
-      bridgeAuthToken = command.token
-      emitBridgeAuthState({
-        connected: true,
-        endpoint: snapshot.profile.endpoint,
-        token: command.token,
-        cardBindings: snapshot.profile.cardBindings,
-      })
-    }
-    else if (command.kind === 'disconnect' || (command.kind === 'save' && !snapshot.connected)) {
+    if (command.kind === 'disconnect' || (command.kind === 'save' && !snapshot.connected)) {
       bridgeAuthToken = undefined
       emitBridgeAuthState({ connected: false, cardBindings: snapshot.profile.cardBindings })
     }
@@ -617,6 +602,11 @@ export async function setupMetrodorosService(options: { lifecycle: Lifecycle, ip
       privateSessions.add(sessionId)
       markerWrites = markerWrites.then(() => saveJson(markersPath, [...privateSessions]))
       await markerWrites
+    },
+    // Every connected path must reach the Muse bridge. A refresh can connect after the startup gave up.
+    onConnected: ({ endpoint, token, cardBindings }) => {
+      bridgeAuthToken = token
+      emitBridgeAuthState({ connected: true, endpoint, token, cardBindings })
     },
     onManualConnection: async (credential) => {
       desktopSettings = { ...desktopSettings, needsRegistration: false }

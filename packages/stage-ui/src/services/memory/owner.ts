@@ -28,6 +28,11 @@ interface HeldTurn {
   displayTimer?: ReturnType<typeof setTimeout>
 }
 
+/** A loopback server answers well within one second. */
+const LOCAL_REQUEST_BUDGET_MS = 1000
+/** A remote server also needs time for a cold DNS, TLS, and tunnel connection. */
+const REMOTE_REQUEST_BUDGET_MS = 3500
+
 /** The platform owns storage and transport. The owner keeps secrets and real handles. */
 export interface MemoryOwnerOptions {
   installationId: string
@@ -37,6 +42,11 @@ export interface MemoryOwnerOptions {
   rememberPrivateSession: (sessionId: string) => Promise<void>
   storage: (namespace: string) => Promise<StoragePort>
   onManualConnection?: (credential: DesktopStoredCredential) => Promise<void>
+  /**
+   * Runs for every command that establishes a connection, including refresh and save.
+   * The token must stay in the process that owns the connection.
+   */
+  onConnected?: (connection: { endpoint: string, token: string, cardBindings: MemoryProfile['cardBindings'] }) => void
   fetch?: typeof globalThis.fetch
 }
 
@@ -387,9 +397,14 @@ export class MemoryOwner {
     return this.identityClient
   }
 
+  private requestBudgetMs(): number {
+    return this.snapshot.profile.endpoint.startsWith('https:') ? REMOTE_REQUEST_BUDGET_MS : LOCAL_REQUEST_BUDGET_MS
+  }
+
   private async loadMetadata(): Promise<void> {
     const identity = this.requireIdentity()
-    const [characters, worlds] = await Promise.all([identity.listCharacters({ state: 'active', limit: 100 }), identity.listWorlds({ limit: 100 })])
+    const budget = { budgetMs: this.requestBudgetMs() }
+    const [characters, worlds] = await Promise.all([identity.listCharacters({ state: 'active', limit: 100 }, budget), identity.listWorlds({ limit: 100 }, budget)])
     this.snapshot.characters = characters.items.map(item => ({ id: item.character_id, name: item.display_name ?? item.character_id }))
     this.snapshot.worlds = worlds.items.filter(item => item.state === 'active').map(item => ({ id: item.world_id, name: item.name, realm: item.realm }))
     await this.loadConsolidationCount()
@@ -406,7 +421,7 @@ export class MemoryOwner {
         const query = new URLSearchParams({ limit: '100' })
         if (cursor)
           query.set('cursor', cursor)
-        const page = await this.requireIdentity().request<JobListResponse>(`/v1/jobs?${query}`, { budgetMs: 1000 })
+        const page = await this.requireIdentity().request<JobListResponse>(`/v1/jobs?${query}`, { budgetMs: this.requestBudgetMs() })
         if (!Array.isArray(page.items) || (page.next_cursor !== null && typeof page.next_cursor !== 'string'))
           throw new Error('memory.queue_unavailable')
         for (const job of page.items) {
@@ -473,7 +488,7 @@ export class MemoryOwner {
     const selectionCurrent = () => this.generation === ownerGeneration && this.selectionGeneration === selectionGeneration && this.conversationHost?.actor === conversationActor && this.speechHost?.actor === speechActor && (this.connectionCurrent?.() ?? true)
     const api = createMetrodorosApi({ endpoint: this.snapshot.profile.endpoint, token: this.token.reveal(), ...(this.options.fetch ? { fetch: this.options.fetch } : {}) })
     const client = new MetrodorosClient({ baseUrl: this.snapshot.profile.endpoint, token: this.token.reveal(), ...(this.options.fetch ? { fetch: this.options.fetch } : {}) })
-    const identity = await new ShortTermClient(client).getConnection({ budgetMs: 1000 })
+    const identity = await new ShortTermClient(client).getConnection({ budgetMs: this.requestBudgetMs() })
     if (this.connectionCurrent && !this.connectionCurrent())
       throw new Error('memory.owner_lost')
     if (this.expectedIdentity && (
@@ -484,7 +499,7 @@ export class MemoryOwner {
     )) {
       throw new Error('memory.saved_identity_mismatch')
     }
-    const capabilities = await api.getCapabilities?.({ budgetMs: 1000 })
+    const capabilities = await api.getCapabilities?.({ budgetMs: this.requestBudgetMs() })
     if (!capabilities?.conversation_profile || !capabilities.output_gate || !capabilities.change_notifications)
       throw new Error('memory.capability_missing')
     if (!selectionCurrent())
@@ -587,6 +602,11 @@ export class MemoryOwner {
     const signal = this.tasks.signal
     void this.notificationLoop(bridge, signal)
     void this.outboxLoop(bridge, signal)
+    this.options.onConnected?.({
+      endpoint: this.snapshot.profile.endpoint,
+      token: this.token.reveal(),
+      cardBindings: structuredClone(this.snapshot.profile.cardBindings),
+    })
     await this.loadMetadata()
     if (this.manualCredentialPending && this.options.onManualConnection) {
       this.manualCredentialPending = false
