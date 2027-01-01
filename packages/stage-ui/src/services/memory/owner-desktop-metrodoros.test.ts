@@ -184,3 +184,48 @@ describe('desktop credential connection boundary', () => {
     await owner.dispose()
   })
 })
+
+describe('request limits for a remote server', () => {
+  it.each([
+    { endpoint: 'https://bridge.example.com', connects: true },
+    { endpoint: 'http://127.0.0.1:47831', connects: false },
+  ])('waits long enough for a cold connection only when the server is remote: $endpoint', async ({ endpoint, connects }) => {
+    vi.useFakeTimers()
+    const answer = connectionFetch()
+    const onConnected = vi.fn()
+    const owner = new MemoryOwner({
+      installationId: 'desktop-test-installation',
+      loadProfile: async () => ({ ...emptyMemorySnapshot().profile, endpoint, enabled: true }),
+      saveProfile: async () => {},
+      loadPrivateSessions: async () => [],
+      rememberPrivateSession: async () => {},
+      storage: async () => new MemoryStorage(),
+      onConnected,
+      fetch: async (input, init) => {
+        const pathname = new URL(String(input)).pathname
+        if (['/v1/airi/connection', '/v1/characters'].includes(pathname)) {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, 2000)
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(timer)
+              reject(new DOMException('Aborted', 'AbortError'))
+            }, { once: true })
+          })
+        }
+        return await answer(input, init)
+      },
+    })
+    try {
+      await owner.registerHost('window', 'conversation', async () => true)
+      await owner.registerHost('window', 'speech', async () => true, async () => true)
+      const result = owner.command({ kind: 'connect', token: 'test-token' }).then(snapshot => snapshot.connected, (error: Error) => error.message)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(await result).toBe(connects ? true : 'memory.deadline_exceeded')
+      expect(onConnected.mock.calls).toEqual(connects ? [[{ endpoint, token: 'test-token', cardBindings: [] }]] : [])
+    }
+    finally {
+      vi.useRealTimers()
+      await owner.dispose()
+    }
+  })
+})

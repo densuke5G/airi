@@ -60,6 +60,10 @@ export function isRemoteHttpsEndpoint(endpoint?: string): boolean {
   return endpoint === url.origin
 }
 
+const LOCAL_CONNECT_ATTEMPTS = 3
+const CONNECT_RETRY_BASE_DELAY_MS = 1000
+const CONNECT_RETRY_MAX_DELAY_MS = 30_000
+
 export interface DesktopStartupOptions {
   profileEnabled: boolean
   autoStart: boolean
@@ -73,9 +77,15 @@ export interface DesktopStartupPorts {
   startServer: () => Promise<void>
   loadCredential: () => Promise<StoredCredential | null>
   connect: (credential: StoredCredential, identity: CredentialIdentity, isCurrent: () => boolean) => Promise<void>
+  /** Tells whether a user command connected the owner while the startup waited to retry. */
+  isConnected: () => Promise<boolean>
 }
 
-/** Run the opt-in desktop startup steps in order, with a stale-work guard between each step. */
+/**
+ * Run the opt-in desktop startup steps in order, with a stale-work guard between each step.
+ * A local server that stays silent after three attempts needs the user. A remote server can come back
+ * with the network, so transient failures keep retrying until the signal aborts.
+ */
 export async function runDesktopStartup(options: DesktopStartupOptions, ports: DesktopStartupPorts, signal?: AbortSignal): Promise<void> {
   const current = () => !signal?.aborted
   if (!options.profileEnabled || !current())
@@ -96,7 +106,9 @@ export async function runDesktopStartup(options: DesktopStartupOptions, ports: D
     clientId: credential.clientId,
     storeGeneration: credential.storeGeneration,
   }
-  for (let attempt = 0; attempt < 3 && current(); attempt++) {
+  const remote = isRemoteHttpsEndpoint(credential.endpoint)
+  const maxAttempts = remote ? Number.POSITIVE_INFINITY : LOCAL_CONNECT_ATTEMPTS
+  for (let attempt = 1; current(); attempt++) {
     try {
       await ports.connect(credential, identity, current)
       return
@@ -110,8 +122,10 @@ export async function runDesktopStartup(options: DesktopStartupOptions, ports: D
         'memory.deadline_exceeded',
         'memory.not_ready',
         'memory.unknown',
+        // A proxy or tunnel answers with its own error page while the remote server is down.
+        ...(remote ? ['memory.internal_error'] : []),
       ].includes(error.message)
-      if (!retryable || attempt === 2)
+      if (!retryable || attempt >= maxAttempts)
         throw error
       await new Promise<void>((resolve) => {
         let timer: ReturnType<typeof setTimeout>
@@ -120,11 +134,13 @@ export async function runDesktopStartup(options: DesktopStartupOptions, ports: D
           signal?.removeEventListener('abort', finish)
           resolve()
         }
-        timer = setTimeout(finish, 1000 * (attempt + 1))
+        timer = setTimeout(finish, Math.min(CONNECT_RETRY_MAX_DELAY_MS, CONNECT_RETRY_BASE_DELAY_MS * 2 ** Math.min(attempt - 1, 5)))
         signal?.addEventListener('abort', finish, { once: true })
         if (!current())
           finish()
       })
+      if (!current() || await ports.isConnected())
+        return
     }
   }
 }
