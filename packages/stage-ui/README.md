@@ -253,6 +253,7 @@ See [the integration decision](../../docs/ai/adr/zeno-integration.md).
 ## Memory preparation timing
 
 The SDK shares the original host deadline for preparation. Recall retains its separate bounded budget and existing degradation rules.
+The SDK allows 0.9 seconds for recall on a local server and 3.5 seconds on a remote `https` server.
 The host allows five seconds for setup, IPC, storage, and SDK completion together.
 Crossing one second alone does not cancel a chat turn.
 The client, owner, and SDK retain the original host deadline across retries.
