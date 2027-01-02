@@ -1270,9 +1270,9 @@ catalogs:
       version: 0.1.16
 
 overrides:
-  '@metrodoros/airi-adapter': file:./vendor/metrodoros/metrodoros-airi-adapter-0.1.1-d873a7cf855c.tgz
-  '@metrodoros/client': file:./vendor/metrodoros/metrodoros-client-0.1.1-230839d3746a.tgz
-  '@metrodoros/contracts': file:./vendor/metrodoros/metrodoros-contracts-0.1.1-4ea7c0970af6.tgz
+  '@metrodoros/airi-adapter': file:./vendor/metrodoros/metrodoros-airi-adapter-0.1.1-dd202d7409ca.tgz
+  '@metrodoros/client': file:./vendor/metrodoros/metrodoros-client-0.1.1-5fd6f521e4d6.tgz
+  '@metrodoros/contracts': file:./vendor/metrodoros/metrodoros-contracts-0.1.1-9544c69f4512.tgz
   '@types/hast': ^3.0.5
   array-flatten: npm:@nolyfill/array-flatten@^1.0.44
   axios: npm:feaxios@^0.0.23
@@ -1951,8 +1951,8 @@ importers:
         specifier: 'catalog:'
         version: 11.4.9
       '@metrodoros/airi-adapter':
-        specifier: file:../../vendor/metrodoros/metrodoros-airi-adapter-0.1.1-d873a7cf855c.tgz
-        version: file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-d873a7cf855c.tgz
+        specifier: file:../../vendor/metrodoros/metrodoros-airi-adapter-0.1.1-dd202d7409ca.tgz
+        version: file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-dd202d7409ca.tgz
       '@moeru/eventa':
         specifier: 'catalog:'
         version: 1.0.2(electron@43.4.1(supports-color@10.2.2))(h3@2.0.1-rc.29(crossws@0.4.12(srvx@0.12.7)))(hono@4.13.3)(web-worker@1.5.0)
@@ -4992,14 +4992,14 @@ importers:
         specifier: 'catalog:'
         version: 3.8.1
       '@metrodoros/airi-adapter':
-        specifier: file:../../vendor/metrodoros/metrodoros-airi-adapter-0.1.1-d873a7cf855c.tgz
-        version: file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-d873a7cf855c.tgz
+        specifier: file:../../vendor/metrodoros/metrodoros-airi-adapter-0.1.1-dd202d7409ca.tgz
+        version: file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-dd202d7409ca.tgz
       '@metrodoros/client':
-        specifier: file:../../vendor/metrodoros/metrodoros-client-0.1.1-230839d3746a.tgz
-        version: file:vendor/metrodoros/metrodoros-client-0.1.1-230839d3746a.tgz
+        specifier: file:../../vendor/metrodoros/metrodoros-client-0.1.1-5fd6f521e4d6.tgz
+        version: file:vendor/metrodoros/metrodoros-client-0.1.1-5fd6f521e4d6.tgz
       '@metrodoros/contracts':
-        specifier: file:../../vendor/metrodoros/metrodoros-contracts-0.1.1-4ea7c0970af6.tgz
-        version: file:vendor/metrodoros/metrodoros-contracts-0.1.1-4ea7c0970af6.tgz
+        specifier: file:../../vendor/metrodoros/metrodoros-contracts-0.1.1-9544c69f4512.tgz
+        version: file:vendor/metrodoros/metrodoros-contracts-0.1.1-9544c69f4512.tgz
       '@moeru/eventa':
         specifier: 'catalog:'
         version: 1.0.2(electron@43.4.1(supports-color@10.2.2))(h3@2.0.1-rc.29(crossws@0.4.12(srvx@0.12.7)))(hono@4.13.3)(web-worker@1.5.0)
@@ -9245,16 +9245,16 @@ packages:
   '@mediapipe/tasks-vision@1.0.1':
     resolution: {integrity: sha512-rvRE2FmAZ6ZxKSw7wq+e+jQDpN3t1B/tD2mJz9SmAzb1msoDkd4dMoE4wAh8Z30Um0PQwLiHr9QtomhmXk3aUQ==}
 
-  '@metrodoros/airi-adapter@file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-d873a7cf855c.tgz':
-    resolution: {integrity: sha512-7uu0T1PBJBV56uwGhxysZzZBRoQRhq0Xlu7euKp9RUMGNyj5pKxRKwzym2mQUmhcDWfMVmnqQ5hhKpJ8n/OtCQ==, tarball: file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-d873a7cf855c.tgz}
+  '@metrodoros/airi-adapter@file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-dd202d7409ca.tgz':
+    resolution: {integrity: sha512-gpDd5b+HXPdO+2oCQDYLFrlOy2uJj34sT2VDnbIwPHeC8j1CzDTA7ejRN62B24BrgY1fWYO62Xs2ksWVGqv2Fw==, tarball: file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-dd202d7409ca.tgz}
     version: 0.1.1
 
-  '@metrodoros/client@file:vendor/metrodoros/metrodoros-client-0.1.1-230839d3746a.tgz':
-    resolution: {integrity: sha512-pfCd3mDbibuMfoSKs6Q3aeSkP0Fk0OwGgEwQ2tI1OEvQ9Eia7cOUSvYtWW7WINRpVVhGLMTnQuD1oU0bpJkWjQ==, tarball: file:vendor/metrodoros/metrodoros-client-0.1.1-230839d3746a.tgz}
+  '@metrodoros/client@file:vendor/metrodoros/metrodoros-client-0.1.1-5fd6f521e4d6.tgz':
+    resolution: {integrity: sha512-Ry6dhw7sa4+S1kD9Mz5vIsSIqoHdQ57Y6NQnshN+C6e+p8oK4Rn3UpF0OB5p+nUk8UVAzMPPQMTXKNLWnkoioQ==, tarball: file:vendor/metrodoros/metrodoros-client-0.1.1-5fd6f521e4d6.tgz}
     version: 0.1.1
 
-  '@metrodoros/contracts@file:vendor/metrodoros/metrodoros-contracts-0.1.1-4ea7c0970af6.tgz':
-    resolution: {integrity: sha512-7/ic8IprCFBKqVOvwJktmdNeW4LlcowOvbmGVVD9jMDSSg4i0lhJM/9rHESa6oepHDkLLi4VavCJyGy3yzT8Tw==, tarball: file:vendor/metrodoros/metrodoros-contracts-0.1.1-4ea7c0970af6.tgz}
+  '@metrodoros/contracts@file:vendor/metrodoros/metrodoros-contracts-0.1.1-9544c69f4512.tgz':
+    resolution: {integrity: sha512-BuK14gsyPmRsAmfF3pW7xbmQ8jBE+bB4fr3TBVaZqWdGJfHasUR7pX5Cz+GmZrJeRplwCm/tXTYgBOi/HDeqSQ==, tarball: file:vendor/metrodoros/metrodoros-contracts-0.1.1-9544c69f4512.tgz}
     version: 0.1.1
 
   '@modelcontextprotocol/sdk@1.30.0':
@@ -24175,16 +24175,16 @@ snapshots:
 
   '@mediapipe/tasks-vision@1.0.1': {}
 
-  '@metrodoros/airi-adapter@file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-d873a7cf855c.tgz':
+  '@metrodoros/airi-adapter@file:vendor/metrodoros/metrodoros-airi-adapter-0.1.1-dd202d7409ca.tgz':
     dependencies:
-      '@metrodoros/client': file:vendor/metrodoros/metrodoros-client-0.1.1-230839d3746a.tgz
-      '@metrodoros/contracts': file:vendor/metrodoros/metrodoros-contracts-0.1.1-4ea7c0970af6.tgz
+      '@metrodoros/client': file:vendor/metrodoros/metrodoros-client-0.1.1-5fd6f521e4d6.tgz
+      '@metrodoros/contracts': file:vendor/metrodoros/metrodoros-contracts-0.1.1-9544c69f4512.tgz
 
-  '@metrodoros/client@file:vendor/metrodoros/metrodoros-client-0.1.1-230839d3746a.tgz':
+  '@metrodoros/client@file:vendor/metrodoros/metrodoros-client-0.1.1-5fd6f521e4d6.tgz':
     dependencies:
-      '@metrodoros/contracts': file:vendor/metrodoros/metrodoros-contracts-0.1.1-4ea7c0970af6.tgz
+      '@metrodoros/contracts': file:vendor/metrodoros/metrodoros-contracts-0.1.1-9544c69f4512.tgz
 
-  '@metrodoros/contracts@file:vendor/metrodoros/metrodoros-contracts-0.1.1-4ea7c0970af6.tgz':
+  '@metrodoros/contracts@file:vendor/metrodoros/metrodoros-contracts-0.1.1-9544c69f4512.tgz':
     dependencies:
       json-schema-to-ts: 3.1.1
 

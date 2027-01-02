@@ -18,10 +18,10 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-async function fixture() {
+async function fixture(endpoint = emptyMemorySnapshot().profile.endpoint) {
   vi.useFakeTimers()
   const storage = new MemoryStorage()
-  const control = { conflicts: 1, persona: 'Confirmed persona', nextPersona: 'Confirmed persona', expire: false, cancel: false, persistenceMs: 0, registrationMs: 0 }
+  const control = { conflicts: 1, persona: 'Confirmed persona', nextPersona: 'Confirmed persona', expire: false, cancel: false, persistenceMs: 0, recallMs: 0, registrationMs: 0 }
   const recalls: Record<string, unknown>[] = []
   const registrations: Record<string, unknown>[] = []
   const scope = { scope_id: scopeId, revision: 1, forget_epoch: 0, access_revision: 0 }
@@ -47,6 +47,8 @@ async function fixture() {
       return Response.json({ source_id: crypto.randomUUID(), disposition: 'applied', operation_id: crypto.randomUUID(), scope_versions: [] })
     if (route === '/v1/recall') {
       recalls.push(body)
+      if (control.recallMs)
+        await new Promise(resolve => setTimeout(resolve, control.recallMs))
       const packet: RecallPacket = {
         packet_id: crypto.randomUUID(),
         turn_id: body.turn_id,
@@ -91,7 +93,7 @@ async function fixture() {
   })
   owner = new MemoryOwner({
     installationId: 'persona-retry-test',
-    loadProfile: async () => ({ ...emptyMemorySnapshot().profile, enabled: true, worldId, cardBindings: [{ cardId: 'test-card', characterId }] }),
+    loadProfile: async () => ({ ...emptyMemorySnapshot().profile, endpoint, enabled: true, worldId, cardBindings: [{ cardId: 'test-card', characterId }] }),
     saveProfile: async () => {},
     loadPrivateSessions: async () => [],
     rememberPrivateSession: async () => {
@@ -250,5 +252,20 @@ describe('sDK preparation within the host deadline', () => {
     expect((await result).mode).toBe(mode)
     expect(r.registrations).toHaveLength(2)
     expect((await r.owner.gate('conversation', 'ref', 'initial')).allow).toBe(mode === 'memory')
+  })
+
+  // ROOT CAUSE:
+  // The SDK stopped every recall after 0.9 seconds. A remote server needs longer for the first request after an idle period.
+  it.each([
+    { endpoint: 'https://metrodoros.example', mode: 'memory' },
+    { endpoint: 'http://127.0.0.1:47831', mode: 'blocked' },
+  ])('allows a slow recall only for a remote server: $endpoint', async ({ endpoint, mode }) => {
+    const r = await fixture(endpoint)
+    r.control.conflicts = 0
+    r.control.recallMs = 1800
+    const result = r.prepare('user', 'ref', 5000)
+    await vi.advanceTimersByTimeAsync(1800)
+    expect((await result).mode).toBe(mode)
+    expect(r.recalls[0].budget_ms).toBeLessThanOrEqual(900)
   })
 })
